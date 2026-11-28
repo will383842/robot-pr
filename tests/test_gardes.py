@@ -125,6 +125,57 @@ class GardesWorkflows(unittest.TestCase):
         entrees = set(re.findall(r"^      (\w+):\n        description", t, re.M))
         self.assertEqual(entrees, {"depot", "pr", "sha", "type", "empreinte"})
 
+    def test_concurrence_commune_aux_deux_types(self):
+        t = lire(RACINE / ".github/workflows/relecture.yml")
+        m = re.search(r"^concurrency:\n  group: (.+)\n  cancel-in-progress: (\w+)", t, re.M)
+        self.assertIsNotNone(m)
+        self.assertNotIn("inputs.type", m.group(1))
+        self.assertIn("inputs.depot", m.group(1))
+        self.assertIn("inputs.pr", m.group(1))
+        self.assertEqual(m.group(2), "false")
+
+    def test_app_client_id_et_permission_statuses(self):
+        t = lire(RACINE / ".github/workflows/relecture.yml")
+        self.assertIn("vars.RELECTURE_APP_CLIENT_ID", t)
+        self.assertNotIn("RELECTURE_APP_ID", t)
+        self.assertNotIn("RELECTURE_APP_ID", lire(RACINE / "README.md"))
+        self.assertIn("permission-statuses: read", t)
+        self.assertIn("Commit statuses", lire(RACINE / "README.md"))
+
+    def test_validation_entrees_sans_grep_multiligne(self):
+        t = lire(RACINE / ".github/workflows/relecture.yml")
+        self.assertNotRegex(t, r"printf '%s' \"\$(DEPOT|PR|SHA|EMPREINTE)\" \| grep")
+        self.assertIn('[[ "$SHA" =~ ^[0-9a-f]{40}$ ]]', t)
+
+    def test_ci_requise_et_statut_pending(self):
+        t = lire(RACINE / ".github/workflows/relecture.yml")
+        self.assertIn("ci_requis", t)
+        self.assertIn('$2 == "completed" && $3 == "success"', t)
+        self.assertIn('[ "$total" != "0" ] && [ "$etat" != "success" ]', t)
+
+    def test_verdict_une_ligne_par_cle_cote_workflow(self):
+        t = lire(RACINE / ".github/workflows/relecture.yml")
+        self.assertIn("grep -Ec", t)
+        self.assertIn("grep -Fxc", t)
+        self.assertIn('[ "$n" = 1 ] && [ "$ok" = 1 ]', t)
+
+    def test_check_runs_filtres_sur_notre_app_et_details_url(self):
+        t = lire(RACINE / ".github/workflows/relecture.yml")
+        self.assertIn("select(.app.slug == env.APP_SLUG)", t)
+        self.assertIn("details_url", t)
+
+    def test_audit_fusions_durcie(self):
+        t = lire(RACINE / ".github/workflows/audit-fusions.yml")
+        self.assertNotIn("-L 200", t)
+        self.assertIn("--paginate", t)
+        self.assertIn("baseRefName", t)
+        self.assertIn("gh run list", t)
+        self.assertIn("--status success", t)
+        self.assertIn("26 hours ago", t)
+        self.assertRegex(t, r"APP_SLUG\" \]; then\n\s+echo \"::error::")
+        self.assertIn("AUDIT_AUTEURS_EXEMPTES", lire(RACINE / "README.md"))
+        self.assertIn("JAMAIS will383842", lire(RACINE / "README.md"))
+
     def test_ci_lance_ces_tests(self):
         self.assertIn("unittest discover", lire(RACINE / ".github/workflows/ci.yml"))
 
@@ -159,6 +210,25 @@ class GardesConfiguration(unittest.TestCase):
         self.assertIn("securite", cats("will383842/studio-axion-ia-public", "src/services/auth.ts"))
         self.assertIn("argent", cats("will383842/axion-ia", "src/server/paiements-sortants/x.ts"))
         self.assertEqual(cats("will383842/axion-ia", "README.md"), set())
+        ia, crm = "will383842/axion-ia", "will383842/axion-crm-pro"
+        for chemin in ("src/auth.ts", "src/auth.config.ts", "prisma/migrations_fts/x.sql", "prisma/objets-sql-bruts.ts",
+                       "prisma/scripts/a.ts", "docker/a.conf", "docker-compose.prod.yml", "Dockerfile.worker",
+                       "package.json", "pnpm-lock.yaml", ".npmrc"):
+            self.assertTrue(cats(ia, chemin), chemin)
+        for chemin in ("backend/app/Http/Controllers/Api/Auth/Login.php", "backend/app/Services/Auth/X.php",
+                       "backend/app/Providers/AuthServiceProvider.php", "backend/config/session.php",
+                       "backend/routes/api.php", "backend/composer.json", "backend/composer.lock",
+                       "docker-compose.prod.yml"):
+            self.assertIn("securite", cats(crm, chemin), chemin)
+        for depot in ("will383842/studio-axion-ia-public", "will383842/usine-axion-ia-public"):
+            for chemin in ("package.json", "pnpm-lock.yaml"):
+                self.assertIn("securite", cats(depot, chemin), f"{depot} {chemin}")
+        self.assertEqual(cats(ia, "src/components/package.json.md"), set())
+
+    def test_ci_requis_present_par_depot(self):
+        for nom, d in self.cfg["depots"].items():
+            self.assertTrue(d.get("ci_requis"), nom)
+            self.assertTrue(all(isinstance(x, str) and x for x in d["ci_requis"]), nom)
 
     @unittest.skipUnless(shutil.which("jq"), "jq absent")
     def test_expression_jq_de_relecture(self):
@@ -221,6 +291,19 @@ class Attester(unittest.TestCase):
         for ch in ({"VERDICT": "DEFAUT"}, {"MODELE": "sonnet"}, {"SHA": "b" * 40}, {"PR": "13"}, {"TYPE": "audit"}):
             self.assertTrue(self.m.valider_verdict(self.verdict(**ch), "will383842/axion-ia", 12, self.SHA, "opus"), ch)
 
+    def test_espaces_en_trop_refuses(self):
+        for ligne in ("VERDICT : BON ", " VERDICT : BON", "	VERDICT : BON", "VERDICT  : BON", "VERDICT: BON"):
+            v = self.verdict().replace("VERDICT : BON", ligne, 1)
+            self.assertTrue(self.m.valider_verdict(v, "will383842/axion-ia", 12, self.SHA, "opus"), repr(ligne))
+        # fin de ligne CRLF seule : acceptée
+        crlf = self.verdict().replace("\n", "\r\n")
+        self.assertEqual(self.m.valider_verdict(crlf, "will383842/axion-ia", 12, self.SHA, "opus"), [])
+
+    def test_cle_en_double_refusee(self):
+        for extra in ("VERDICT : DANGER", "VERDICT : BON", "MODELE : sonnet", f"SHA : {'b' * 40}"):
+            v = self.verdict() + extra + "\n"
+            self.assertTrue(self.m.valider_verdict(v, "will383842/axion-ia", 12, self.SHA, "opus"), extra)
+
     def test_chemin_et_fins_de_ligne(self):
         self.assertEqual(self.m.chemin_journal("will383842/axion-ia", 12, self.SHA, "audit"),
                          f"relectures/axion-ia-12-{self.SHA}-audit.md")
@@ -239,6 +322,64 @@ class Attester(unittest.TestCase):
             f = os.path.join(d, "v.md")
             open(f, "w").close()
             self.assertEqual(self.m.main(["will383842/axion-ia", "12", f]), 2)
+
+
+class AttesterAvecGhSimule(unittest.TestCase):
+    """main() avec gh simulé : aucun réseau."""
+    SHA = "c" * 40
+    DEPOT = "will383842/axion-ia"
+
+    def setUp(self):
+        import tempfile, os
+        self.m = charger_attester()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.fichier = os.path.join(self.tmp.name, "v.md")
+        self.contenu = ("VERDICT : BON\nMODELE : opus\nTYPE : opus\n"
+                        f"DEPOT : {self.DEPOT}\nPR : 12\nSHA : {self.SHA}\n")
+        with open(self.fichier, "w", encoding="utf-8", newline="") as f:
+            f.write(self.contenu)
+        self.appels = []
+
+    def faux_gh(self, existant):
+        """existant : None = 404 au journal ; sinon texte déjà déposé."""
+        def gh(args, entree=None):
+            self.appels.append(list(args))
+            if args[:2] == ["api", f"repos/{self.DEPOT}/pulls/12"]:
+                return 0, self.SHA + "\n", ""
+            if "-X" in args and "PUT" in args:
+                self.assertIn("--input", args)
+                return 0, "", ""
+            if args[0] == "api" and "contents/relectures" in args[-1]:
+                return (0, existant, "") if existant is not None else (1, "", "gh: Not Found (HTTP 404)")
+            return 0, "", ""
+        self.m.gh = gh
+
+    def puts(self):
+        return [a for a in self.appels if "PUT" in a]
+
+    def test_chemin_put_quand_absent(self):
+        self.faux_gh(None)
+        self.assertEqual(self.m.main([self.DEPOT, "12", self.fichier, "--sans-lancement"]), 0)
+        self.assertEqual(len(self.puts()), 1)
+        self.assertIn(f"repos/{self.m.JOURNAL}/contents/relectures/axion-ia-12-{self.SHA}-opus.md", self.puts()[0])
+
+    def test_meme_verdict_deja_depose_accepte_sans_put(self):
+        self.faux_gh(self.contenu)
+        self.assertEqual(self.m.main([self.DEPOT, "12", self.fichier, "--sans-lancement"]), 0)
+        self.assertEqual(self.puts(), [])
+
+    def test_verdict_different_refuse_sans_put(self):
+        self.faux_gh(self.contenu.replace("PR : 12", "PR : 12 ") )
+        self.assertEqual(self.m.main([self.DEPOT, "12", self.fichier, "--sans-lancement"]), 5)
+        self.assertEqual(self.puts(), [])
+
+    def test_verdict_double_refuse_avant_tout_depot(self):
+        with open(self.fichier, "a", encoding="utf-8") as f:
+            f.write("VERDICT : DANGER\n")
+        self.faux_gh(None)
+        self.assertEqual(self.m.main([self.DEPOT, "12", self.fichier, "--sans-lancement"]), 4)
+        self.assertEqual(self.puts(), [])
 
 
 if __name__ == "__main__":

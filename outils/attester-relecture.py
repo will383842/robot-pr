@@ -37,18 +37,32 @@ def normaliser(octets: bytes) -> bytes:
     return octets.replace(b"\r\n", b"\n")
 
 
+CLES = ("VERDICT", "MODELE", "TYPE", "DEPOT", "PR", "SHA")
+RE_LIGNE_CLE = re.compile(r"^\s*(" + "|".join(CLES) + r")\s*:")
+
+
 def valider_verdict(texte: str, depot: str, pr: int, sha: str, type_: str) -> list:
-    """Renvoie la liste des lignes obligatoires manquantes (vide = verdict valide)."""
-    lignes = {ligne.strip() for ligne in texte.splitlines()}
-    attendues = [
-        "VERDICT : BON",
-        "MODELE : opus",
-        f"TYPE : {type_}",
-        f"DEPOT : {depot}",
-        f"PR : {pr}",
-        f"SHA : {sha}",
-    ]
-    return [a for a in attendues if a not in lignes]
+    """Renvoie la liste des anomalies (vide = verdict valide).
+
+    Exactement UNE ligne par clé, identique à l'attendue, sans espace en trop :
+    même règle que le contrôle shell de relecture.yml.
+    """
+    lignes = {l.rstrip("\r") for l in texte.splitlines()}
+    toutes = [l.rstrip("\r") for l in texte.splitlines()]
+    attendues = {
+        "VERDICT": "VERDICT : BON",
+        "MODELE": "MODELE : opus",
+        "TYPE": f"TYPE : {type_}",
+        "DEPOT": f"DEPOT : {depot}",
+        "PR": f"PR : {pr}",
+        "SHA": f"SHA : {sha}",
+    }
+    anomalies = []
+    for cle, attendue in attendues.items():
+        trouvees = [l for l in toutes if (m := RE_LIGNE_CLE.match(l)) and m.group(1) == cle]
+        if len(trouvees) != 1 or trouvees[0] != attendue or attendue not in lignes:
+            anomalies.append(attendue)
+    return anomalies
 
 
 def chemin_journal(depot: str, pr: int, sha: str, type_: str) -> str:

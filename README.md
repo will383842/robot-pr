@@ -17,14 +17,18 @@ exigé par un ruleset, après dépôt d'une attestation de relecture dans un jou
 
 ## Réglages
 
-- Variables du dépôt : `RELECTURE_APP_ID` (identifiant client de l'App), `RELECTURE_ACTEUR_AUTORISE` (logins séparés par des virgules ; vide = refus), `RELECTURE_APP_SLUG`, `AUDIT_DEPUIS` (AAAA-MM-JJ), `AUDIT_AUTEURS_EXEMPTES` (optionnel).
+- Variables du dépôt : `RELECTURE_APP_CLIENT_ID` (identifiant client de l'App), `RELECTURE_ACTEUR_AUTORISE` (logins séparés par des virgules ; vide = refus), `RELECTURE_APP_SLUG`, `AUDIT_DEPUIS` (AAAA-MM-JJ), `AUDIT_AUTEURS_EXEMPTES` (optionnel ; n'y mettre JAMAIS will383842 ni un robot : un exempté échappe à l'audit des fusions).
 - Secret : `RELECTURE_APP_PRIVATE_KEY`, référencé uniquement par `relecture.yml`. Le placer dans l'environnement `relecture`, limité à la branche `main`.
-- App de relecture : Checks en écriture, Pull requests en lecture, Contents en lecture ; installée sur les dépôts suivis et sur le dépôt du journal.
+- App de relecture : Checks en écriture, Pull requests en lecture, Contents en lecture, Commit statuses en lecture (permission « Commit statuses : read », requise pour lire le statut de commit) ; installée sur les dépôts suivis et sur le dépôt du journal.
 - Les entrées de `workflow_dispatch` ne contiennent que le dépôt, des numéros, le SHA et l'empreinte du verdict.
+
+## CI exigée
+
+`config/chemins-sensibles.json` porte, par dépôt, `ci_requis` : les checks exigés par la protection de la branche principale (relevés avec `gh api repos/<d>/rules/branches/<b>` et `.../branches/<b>/protection` ; pour le studio, dont la protection est introuvable en REST classique, ce sont les checks du ruleset de `master`). Chacun doit être `completed/success` sur le SHA de tête. Un statut de commit combiné `pending` n'est accepté que s'il n'existe aucun statut (`total_count == 0`), cas normal d'un dépôt qui n'utilise que des check-runs ; tout statut présent doit être `success`.
 
 ## Format du verdict (journal)
 
-Fichier `relectures/<dépôt>-<PR>-<sha>-<type>.md`, avec ces lignes exactes :
+Fichier `relectures/<dépôt>-<PR>-<sha>-<type>.md`, avec ces lignes exactes, EXACTEMENT une par clé (une clé en double, avec espaces en trop ou à valeur différente = refus) :
 `VERDICT : BON`, `MODELE : opus`, `TYPE : opus|audit`, `DEPOT : …`, `PR : …`, `SHA : …`.
 
 ## Ruleset

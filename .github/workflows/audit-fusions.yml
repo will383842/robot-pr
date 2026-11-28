@@ -25,6 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
+      actions: read
       contents: read
       issues: write
     env:
@@ -49,19 +50,31 @@ jobs:
             echo "::notice::AUDIT_DEPUIS absente : audit non démarré"; exit 0
           fi
           printf '%s' "$depuis" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' || { echo "::error::date invalide"; exit 1; }
-          # Fenêtre : 26 h glissantes, mais jamais avant la date de mise en place.
-          coupure=$(date -u -d '26 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          if [ -z "$APP_SLUG" ]; then
+            echo "::error::RELECTURE_APP_SLUG absente : la source des checks ne serait pas vérifiée"; exit 1
+          fi
+          # Fenêtre : depuis le dernier passage réussi (26 h par défaut s'il n'y en a pas),
+          # mais jamais avant la date de mise en place.
+          dernier=$(gh run list -R "$GITHUB_REPOSITORY" -w audit-fusions.yml --status success -L 1 \
+            --json createdAt --jq '.[0].createdAt // ""')
+          if [ -n "$dernier" ]; then coupure="$dernier"; else coupure=$(date -u -d '26 hours ago' +%Y-%m-%dT%H:%M:%SZ); fi
           if [[ "$coupure" < "${depuis}T00:00:00Z" ]]; then coupure="${depuis}T00:00:00Z"; fi
           jour=${coupure%%T*}
-          if [ -z "$APP_SLUG" ]; then
-            echo "::warning::RELECTURE_APP_SLUG absente : la source des checks n'est pas vérifiée"
-          fi
           : > "$RUNNER_TEMP/alertes.txt"
           for depot in $(jq -r '.depots | keys[]' config/chemins-sensibles.json); do
-            gh pr list -R "$depot" --state merged --search "merged:>=$jour" -L 200 \
-              --json number,headRefOid,mergedAt,author > "$RUNNER_TEMP/fusions.json"
-            jq -c --arg c "$coupure" --arg ex "$EXEMPTES" '
-              .[] | select(.mergedAt >= $c)
+            branche=$(jq -r --arg d "$depot" '.depots[$d].branche' config/chemins-sensibles.json)
+            # Pagination complète (pas de plafond à 200) ; filtre sur la branche par défaut.
+            gh api --paginate -X GET "search/issues" -f q="repo:$depot is:pr is:merged merged:>=$jour" -f per_page=100 \
+              --jq '.items[].number' > "$RUNNER_TEMP/numeros.txt"
+            : > "$RUNNER_TEMP/fusions.json.l"
+            while read -r num; do
+              [ -n "$num" ] || continue
+              gh pr view "$num" -R "$depot" --json number,headRefOid,mergedAt,author,baseRefName >> "$RUNNER_TEMP/fusions.json.l"
+              echo >> "$RUNNER_TEMP/fusions.json.l"
+            done < "$RUNNER_TEMP/numeros.txt"
+            jq -s '.' "$RUNNER_TEMP/fusions.json.l" > "$RUNNER_TEMP/fusions.json"
+            jq -c --arg c "$coupure" --arg ex "$EXEMPTES" --arg b "$branche" '
+              .[] | select(.mergedAt >= $c and .baseRefName == $b)
               | select((.author.login // "") as $a | ($ex | split(",") | map(gsub("\\s";"")) | index($a)) | not)
               | {n: .number, sha: .headRefOid}' "$RUNNER_TEMP/fusions.json" > "$RUNNER_TEMP/liste.jsonl"
             while read -r ligne; do
