@@ -1,0 +1,227 @@
+name: relecture
+# Barrière de relecture : pose le check-run relecture-opus ou relecture-audit
+# sur la tête d'une PR, après vérification de l'attestation déposée au journal.
+# Seul workflow qui référence la clé de l'App de relecture.
+run-name: relecture ${{ inputs.type }} #${{ inputs.pr }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      depot:
+        description: "Dépôt cible (propriétaire/nom)"
+        required: true
+        type: string
+      pr:
+        description: "Numéro de la PR"
+        required: true
+        type: string
+      sha:
+        description: "SHA de la tête de la PR"
+        required: true
+        type: string
+      type:
+        description: "Type d'attestation"
+        required: true
+        type: choice
+        options:
+          - opus
+          - audit
+      empreinte:
+        description: "SHA-256 du verdict déposé au journal"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: relecture-${{ inputs.depot }}-${{ inputs.pr }}
+  cancel-in-progress: false
+
+jobs:
+  attester:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: relecture
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    env:
+      JOURNAL: will383842/axion-plans-prive
+    steps:
+      - name: Récupérer la configuration
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Valider les entrées et l'acteur
+        id: entrees
+        env:
+          ACTEUR: ${{ github.triggering_actor }}
+          AUTORISE: ${{ vars.RELECTURE_ACTEUR_AUTORISE }}
+          DEPOT: ${{ inputs.depot }}
+          PR: ${{ inputs.pr }}
+          SHA: ${{ inputs.sha }}
+          TYPE: ${{ inputs.type }}
+          EMPREINTE: ${{ inputs.empreinte }}
+        run: |
+          set -euo pipefail
+          if [ -z "$AUTORISE" ]; then
+            echo "::error::variable RELECTURE_ACTEUR_AUTORISE absente"; exit 1
+          fi
+          # Liste de logins séparés par des virgules, comparaison exacte sans casse.
+          acteur_ok=0
+          acteur_bas=$(printf '%s' "$ACTEUR" | tr '[:upper:]' '[:lower:]')
+          IFS=',' read -ra liste <<< "$AUTORISE"
+          for a in "${liste[@]}"; do
+            a=$(printf '%s' "$a" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+            if [ -n "$a" ] && [ "$a" = "$acteur_bas" ]; then acteur_ok=1; fi
+          done
+          [ "$acteur_ok" = 1 ] || { echo "::error::acteur non autorisé"; exit 1; }
+          # [[ =~ ]] : ^ et $ valent pour toute la valeur, une valeur sur plusieurs lignes est refusée.
+          [[ "$DEPOT" =~ ^will383842/[A-Za-z0-9._-]+$ ]] || { echo "::error::dépôt invalide"; exit 1; }
+          [[ "$PR" =~ ^[1-9][0-9]{0,6}$ ]] || { echo "::error::numéro de PR invalide"; exit 1; }
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha invalide"; exit 1; }
+          [[ "$EMPREINTE" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::empreinte invalide"; exit 1; }
+          case "$TYPE" in opus|audit) ;; *) echo "::error::type invalide"; exit 1 ;; esac
+          jq -e --arg d "$DEPOT" '.depots[$d]' config/chemins-sensibles.json > /dev/null \
+            || { echo "::error::dépôt absent de la configuration"; exit 1; }
+          echo "nom=${DEPOT#*/}" >> "$GITHUB_OUTPUT"
+
+      - name: Créer le jeton de l'App de relecture
+        id: jeton
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          # Identifiant client de l'App (variable, pas un secret).
+          client-id: ${{ vars.RELECTURE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELECTURE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: |-
+            ${{ steps.entrees.outputs.nom }}
+            axion-plans-prive
+          permission-checks: write
+          permission-pull-requests: read
+          permission-contents: read
+          permission-statuses: read
+
+      - name: Vérifier la PR, la tête et la CI
+        id: pr
+        env:
+          GH_TOKEN: ${{ steps.jeton.outputs.token }}
+          DEPOT: ${{ inputs.depot }}
+          PR: ${{ inputs.pr }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/pr"; mkdir -p "$d"
+          gh api "repos/$DEPOT/pulls/$PR" > "$d/pr.json"
+          [ "$(jq -r .state "$d/pr.json")" = "open" ] || { echo "::error::PR non ouverte"; exit 1; }
+          [ "$(jq -r .head.sha "$d/pr.json")" = "$SHA" ] || { echo "::error::sha différent de la tête actuelle"; exit 1; }
+          [ "$(jq -r .head.repo.full_name "$d/pr.json")" = "$DEPOT" ] || { echo "::error::branche venue d'un fork"; exit 1; }
+          # CI verte : tous les check-runs de la tête, hors les checks de relecture.
+          gh api --paginate "repos/$DEPOT/commits/$SHA/check-runs" \
+            --jq '.check_runs[] | select(.name != "relecture-opus" and .name != "relecture-audit") | [.name,.status,(.conclusion // "")] | @tsv' > "$d/checks.tsv"
+          [ -s "$d/checks.tsv" ] || { echo "::error::aucun check de CI sur cette tête"; exit 1; }
+          if awk -F'\t' '$2 != "completed" || ($3 != "success" && $3 != "neutral" && $3 != "skipped")' "$d/checks.tsv" | grep -q .; then
+            echo "::error::CI non verte sur cette tête"; exit 1
+          fi
+          # Checks exigés par la protection de main du dépôt (config ci_requis) :
+          # chacun doit être completed/success sur le SHA de tête.
+          jq -r --arg d "$DEPOT" '.depots[$d].ci_requis[]?' config/chemins-sensibles.json > "$d/requis.txt"
+          [ -s "$d/requis.txt" ] || { echo "::error::ci_requis absent de la configuration"; exit 1; }
+          while IFS= read -r requis; do
+            awk -F'\t' -v n="$requis" '$1 == n && $2 == "completed" && $3 == "success" { ok=1 } END { exit ok ? 0 : 1 }' "$d/checks.tsv" \
+              || { echo "::error::check exigé non vert : $requis"; exit 1; }
+          done < "$d/requis.txt"
+          # Statut de commit : tout statut présent doit être success. Un état « pending »
+          # n'est toléré que s'il n'existe AUCUN statut (total_count == 0) : c'est
+          # l'état par défaut de GitHub pour un dépôt qui n'utilise que des check-runs.
+          read -r etat total < <(gh api "repos/$DEPOT/commits/$SHA/status" --jq '[.state, .total_count] | @tsv')
+          if [ "$total" != "0" ] && [ "$etat" != "success" ]; then
+            echo "::error::statut de commit non vert ($etat)"; exit 1
+          fi
+          # Sensibilité recalculée d'après les chemins touchés et les labels.
+          if [ "$(jq -r .changed_files "$d/pr.json")" -ge 3000 ]; then
+            cats="surchargee"
+          else
+            gh api --paginate "repos/$DEPOT/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)' > "$d/fichiers.txt"
+            cats=$(jq -r --arg d "$DEPOT" --rawfile f "$d/fichiers.txt" '
+              ($f | split("\n") | map(select(length > 0))) as $fs
+              | .depots[$d].categories | to_entries
+              | map(select(any(.value[]; . as $re | any($fs[]; test($re)))) | .key) | join(",")' config/chemins-sensibles.json)
+          fi
+          lab=$(jq -r '[.labels[].name | select(startswith("sensible"))] | join(",")' "$d/pr.json")
+          sensible=non
+          if [ -n "$cats" ] || [ -n "$lab" ]; then sensible=oui; fi
+          echo "sensible=$sensible" >> "$GITHUB_OUTPUT"
+
+      - name: Vérifier l'attestation au journal privé
+        env:
+          GH_TOKEN: ${{ steps.jeton.outputs.token }}
+          NOM: ${{ steps.entrees.outputs.nom }}
+          DEPOT: ${{ inputs.depot }}
+          PR: ${{ inputs.pr }}
+          SHA: ${{ inputs.sha }}
+          TYPE: ${{ inputs.type }}
+          EMPREINTE: ${{ inputs.empreinte }}
+        run: |
+          set -euo pipefail
+          f="$RUNNER_TEMP/verdict.md"
+          gh api -H "Accept: application/vnd.github.raw+json" \
+            "repos/$JOURNAL/contents/relectures/$NOM-$PR-$SHA-$TYPE.md" > "$f" \
+            || { echo "::error::attestation absente du journal"; exit 1; }
+          [ -s "$f" ] || { echo "::error::attestation vide"; exit 1; }
+          h=$(sha256sum "$f" | cut -d' ' -f1)
+          [ "$h" = "$EMPREINTE" ] || { echo "::error::empreinte différente"; exit 1; }
+          # Exactement UNE ligne par clé, identique à l'attendue, sans espace en trop.
+          tr -d '\r' < "$f" > "$f.lf"
+          for cle in VERDICT MODELE TYPE DEPOT PR SHA; do
+            case "$cle" in
+              VERDICT) l="VERDICT : BON" ;;
+              MODELE) l="MODELE : opus" ;;
+              TYPE) l="TYPE : $TYPE" ;;
+              DEPOT) l="DEPOT : $DEPOT" ;;
+              PR) l="PR : $PR" ;;
+              SHA) l="SHA : $SHA" ;;
+            esac
+            n=$(grep -Ec "^[[:space:]]*${cle}[[:space:]]*:" "$f.lf" || true)
+            ok=$(grep -Fxc -- "$l" "$f.lf" || true)
+            [ "$n" = 1 ] && [ "$ok" = 1 ] || { echo "::error::ligne $cle absente, en double ou différente dans le verdict"; exit 1; }
+          done
+
+      - name: Poser les checks de relecture
+        env:
+          GH_TOKEN: ${{ steps.jeton.outputs.token }}
+          DEPOT: ${{ inputs.depot }}
+          SHA: ${{ inputs.sha }}
+          TYPE: ${{ inputs.type }}
+          EMPREINTE: ${{ inputs.empreinte }}
+          SENSIBLE: ${{ steps.pr.outputs.sensible }}
+          APP_SLUG: ${{ vars.RELECTURE_APP_SLUG }}
+          DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          [ -n "$APP_SLUG" ] || { echo "::error::RELECTURE_APP_SLUG absente"; exit 1; }
+          date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          poser() { # nom conclusion titre
+            jq -n --arg n "$1" --arg s "$SHA" --arg c "$2" --arg t "$3" --arg e "$EMPREINTE" --arg d "$date" --arg u "$DETAILS_URL" \
+              '{name:$n, head_sha:$s, details_url:$u, status:"completed", conclusion:$c, completed_at:$d,
+                output:{title:$t, summary:("Empreinte : " + $e + "\nDate : " + $d)}}' > "$RUNNER_TEMP/check.json"
+            [ -s "$RUNNER_TEMP/check.json" ] || { echo "::error::charge vide"; exit 1; }
+            gh api -X POST "repos/$DEPOT/check-runs" --input "$RUNNER_TEMP/check.json" > /dev/null
+          }
+          if [ "$TYPE" = "opus" ]; then
+            poser relecture-opus success "Relecture attestée"
+            if [ "$SENSIBLE" = "non" ]; then
+              poser relecture-audit neutral "Audit non concerné"
+            else
+              # Un neutral antérieur sur cette tête ne doit pas valoir audit : on le supplante.
+              actuel=$(gh api -X GET "repos/$DEPOT/commits/$SHA/check-runs" -f check_name=relecture-audit \
+                --jq '[.check_runs[] | select(.app.slug == env.APP_SLUG)] | .[0].conclusion // ""')
+              if [ "$actuel" != "success" ]; then
+                poser relecture-audit action_required "Audit requis"
+              fi
+            fi
+          else
+            poser relecture-audit success "Audit attesté"
+          fi
+          echo "Check posé, type $TYPE, sensible=$SENSIBLE" >> "$GITHUB_STEP_SUMMARY"

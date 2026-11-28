@@ -1,0 +1,158 @@
+{
+  "version": 1,
+  "commentaire": "Motifs (expressions régulières) de chemins sensibles par dépôt, déduits de l'arborescence publique le 2026-11-28. Une PR qui touche l'un d'eux exige aussi l'attestation d'audit.",
+  "depots": {
+    "will383842/usine-axion-ia-public": {
+      "branche": "main",
+      "categories": {
+        "argent": [
+          "^src/contrats/plafond\\.ts$",
+          "^src/commandes/",
+          "(?i)(facturation|paiement|stripe|commission|tarif|billing)"
+        ],
+        "donnees": [
+          "^src/(import|export|opposition|donnees|agregats)/",
+          "^src/lib/(base|bases-copie|empreinte-bases)\\.ts$",
+          "^tests/fixtures-bases/"
+        ],
+        "securite": [
+          "^src/auth/",
+          "^src/services/auth\\.ts$",
+          "^src/lib/jeton-session\\.ts$",
+          "^src/proxy\\.ts$",
+          "^src/passerelles/",
+          "^\\.github/",
+          "^Dockerfile",
+          "^package\\.json$",
+          "^pnpm-lock\\.yaml$"
+        ],
+        "migration": [
+          "^migrations/"
+        ]
+      },
+      "ci_requis": [
+        "Types, lint, garde, tests, build"
+      ]
+    },
+    "will383842/axion-crm-pro": {
+      "branche": "main",
+      "categories": {
+        "argent": [
+          "(?i)^backend/(app|routes|config)/.*(factur|paiement|payment|stripe|commission|billing)"
+        ],
+        "donnees": [
+          "^backend/app/Crm/",
+          "^backend/app/Envoi/(Conformite|Desinscription)/",
+          "^backend/database/(seeders|perf)/",
+          "^infra/(postgres|scripts/droits-role-applicatif\\.sql)",
+          "^_IMPORTS/"
+        ],
+        "securite": [
+          "^backend/config/(auth|double_auth|cors)\\.php$",
+          "^backend/app/Http/Middleware/",
+          "^infra/(caddy|terraform|runbooks/05-rotate-secrets\\.md|serveur-envoi/(passerelle|injection))",
+          "^envoi-serveur/contrat/",
+          "^\\.github/",
+          "^Dockerfile",
+          "^backend/app/Http/Controllers/Api/Auth/",
+          "^backend/app/Services/Auth/",
+          "AuthServiceProvider\\.php$",
+          "^backend/config/session\\.php$",
+          "^backend/routes/",
+          "^backend/composer\\.(json|lock)$",
+          "^docker-compose"
+        ],
+        "migration": [
+          "^backend/database/migrations/"
+        ]
+      },
+      "ci_requis": [
+        "Backend Laravel (install + PHPStan + Pint + Pest)",
+        "Frontend React/Vite",
+        "Aucune donnée nominative dans ce dépôt public",
+        "Workers Node + Playwright"
+      ]
+    },
+    "will383842/axion-ia": {
+      "branche": "main",
+      "categories": {
+        "argent": [
+          "^src/server/(paiements-sortants|garanties-journee-ia)/",
+          "^src/features/apporteurs-reseau/",
+          "^src/app/apporteur/",
+          "(?i)(factur|invoice|commission|stripe|acompte|paiement|payment|tarif|pricing|cgv)"
+        ],
+        "donnees": [
+          "^src/server/(rgpd|crm-sync|clients|partners|partners-sync|recrutement|newsletter|portail|pieces|registre-entreprises)/",
+          "^src/features/(conformite-rgpd|dossier-client)/",
+          "^prisma/seeds/"
+        ],
+        "securite": [
+          "^src/server/auth/",
+          "^src/proxy\\.ts$",
+          "^src/env\\.ts$",
+          "^src/app/api/",
+          "^infra/",
+          "^scripts/vps/",
+          "^\\.github/",
+          "^Dockerfile",
+          "^src/auth\\.ts$",
+          "^src/auth\\.config\\.ts$",
+          "^docker/",
+          "^docker-compose",
+          "^Dockerfile",
+          "^package\\.json$",
+          "^pnpm-lock\\.yaml$",
+          "^\\.npmrc$"
+        ],
+        "migration": [
+          "^prisma/migrations/",
+          "^prisma/schema\\.prisma$",
+          "^prisma/"
+        ]
+      },
+      "ci_requis": [
+        "Gate A · per-commit",
+        "Gate B · per-PR",
+        "Gate D · Prisma migrate deploy (DB fresh)",
+        "Gate A · couverture"
+      ]
+    },
+    "will383842/studio-axion-ia-public": {
+      "branche": "master",
+      "categories": {
+        "argent": [
+          "^src/services/cle-depense-usine\\.ts$",
+          "^src/domaine/cout-video\\.ts$",
+          "^src/fournisseurs/",
+          "(?i)(facturation|depense|budget|plafond)"
+        ],
+        "donnees": [
+          "^src/donnees/",
+          "^src/domaine/(avis-client|ciblage)/"
+        ],
+        "securite": [
+          "^src/services/auth\\.ts$",
+          "^src/services/socle-will\\.ts$",
+          "^src/app/api/",
+          "^src/briques/droits/",
+          "^outils/gardes/",
+          "^\\.github/",
+          "^Dockerfile",
+          "^package\\.json$",
+          "^pnpm-lock\\.yaml$"
+        ],
+        "migration": [
+          "^src/services/migrations/"
+        ]
+      },
+      "ci_requis": [
+        "garde de zone et de fichiers autorisés",
+        "règles de fer (sans IA, sans réseau)",
+        "eslint et tsc différentiels",
+        "next build",
+        "tests des fichiers touchés"
+      ]
+    }
+  }
+}

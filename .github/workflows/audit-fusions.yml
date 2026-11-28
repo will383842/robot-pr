@@ -1,0 +1,108 @@
+name: audit-fusions
+# Audit quotidien : liste les PR fusionnées récemment dans les dépôts suivis
+# et signale celles qui n'ont pas les deux checks de relecture posés par l'App.
+# Dépôts publics : lecture avec le GITHUB_TOKEN seul, aucune clé d'App ici.
+run-name: audit-fusions
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+    inputs:
+      depuis:
+        description: "Date de début AAAA-MM-JJ (défaut : variable AUDIT_DEPUIS)"
+        required: false
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: audit-fusions
+  cancel-in-progress: false
+
+jobs:
+  auditer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DEPUIS_ENTREE: ${{ inputs.depuis }}
+      DEPUIS_VAR: ${{ vars.AUDIT_DEPUIS }}
+      APP_SLUG: ${{ vars.RELECTURE_APP_SLUG }}
+      EXEMPTES: ${{ vars.AUDIT_AUTEURS_EXEMPTES }}
+      TG_JETON: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - name: Récupérer la configuration
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Comparer les fusions aux checks
+        run: |
+          set -euo pipefail
+          depuis="${DEPUIS_ENTREE:-$DEPUIS_VAR}"
+          if [ -z "$depuis" ]; then
+            echo "::notice::AUDIT_DEPUIS absente : audit non démarré"; exit 0
+          fi
+          printf '%s' "$depuis" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' || { echo "::error::date invalide"; exit 1; }
+          if [ -z "$APP_SLUG" ]; then
+            echo "::error::RELECTURE_APP_SLUG absente : la source des checks ne serait pas vérifiée"; exit 1
+          fi
+          # Fenêtre : depuis le dernier passage réussi (26 h par défaut s'il n'y en a pas),
+          # mais jamais avant la date de mise en place.
+          dernier=$(gh run list -R "$GITHUB_REPOSITORY" -w audit-fusions.yml --status success -L 1 \
+            --json createdAt --jq '.[0].createdAt // ""')
+          if [ -n "$dernier" ]; then coupure="$dernier"; else coupure=$(date -u -d '26 hours ago' +%Y-%m-%dT%H:%M:%SZ); fi
+          if [[ "$coupure" < "${depuis}T00:00:00Z" ]]; then coupure="${depuis}T00:00:00Z"; fi
+          jour=${coupure%%T*}
+          : > "$RUNNER_TEMP/alertes.txt"
+          for depot in $(jq -r '.depots | keys[]' config/chemins-sensibles.json); do
+            branche=$(jq -r --arg d "$depot" '.depots[$d].branche' config/chemins-sensibles.json)
+            # Pagination complète (pas de plafond à 200) ; filtre sur la branche par défaut.
+            gh api --paginate -X GET "search/issues" -f q="repo:$depot is:pr is:merged merged:>=$jour" -f per_page=100 \
+              --jq '.items[].number' > "$RUNNER_TEMP/numeros.txt"
+            : > "$RUNNER_TEMP/fusions.json.l"
+            while read -r num; do
+              [ -n "$num" ] || continue
+              gh pr view "$num" -R "$depot" --json number,headRefOid,mergedAt,author,baseRefName >> "$RUNNER_TEMP/fusions.json.l"
+              echo >> "$RUNNER_TEMP/fusions.json.l"
+            done < "$RUNNER_TEMP/numeros.txt"
+            jq -s '.' "$RUNNER_TEMP/fusions.json.l" > "$RUNNER_TEMP/fusions.json"
+            jq -c --arg c "$coupure" --arg ex "$EXEMPTES" --arg b "$branche" '
+              .[] | select(.mergedAt >= $c and .baseRefName == $b)
+              | select((.author.login // "") as $a | ($ex | split(",") | map(gsub("\\s";"")) | index($a)) | not)
+              | {n: .number, sha: .headRefOid}' "$RUNNER_TEMP/fusions.json" > "$RUNNER_TEMP/liste.jsonl"
+            while read -r ligne; do
+              [ -n "$ligne" ] || continue
+              n=$(printf '%s' "$ligne" | jq -r .n)
+              sha=$(printf '%s' "$ligne" | jq -r .sha)
+              bons=$(gh api --paginate "repos/$depot/commits/$sha/check-runs" --jq \
+                '.check_runs[] | select((.name=="relecture-opus" or .name=="relecture-audit") and (.conclusion=="success" or .conclusion=="neutral")) | [.name, (.app.slug // "")] | @tsv' \
+                | awk -F'\t' -v s="$APP_SLUG" 's == "" || $2 == s { vu[$1]=1 } END { k = 0; for (c in vu) k++; print k }')
+              if [ "${bons:-0}" -lt 2 ]; then
+                echo "$depot#$n" >> "$RUNNER_TEMP/alertes.txt"
+              fi
+            done < "$RUNNER_TEMP/liste.jsonl"
+          done
+          nb=$(wc -l < "$RUNNER_TEMP/alertes.txt")
+          echo "Fusions sans attestation complète : $nb" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$nb" -gt 0 ]; then
+            {
+              echo "Fusions sans les deux checks de relecture (numéros seulement) :"
+              echo
+              sed 's/^/- /' "$RUNNER_TEMP/alertes.txt"
+            } > "$RUNNER_TEMP/corps.md"
+            [ -s "$RUNNER_TEMP/corps.md" ] || { echo "::error::corps vide"; exit 1; }
+            gh issue create -R "$GITHUB_REPOSITORY" --title "Fusions sans attestation $(date -u +%F)" --body-file "$RUNNER_TEMP/corps.md"
+            if [ -n "$TG_JETON" ] && [ -n "$TG_CHAT" ]; then
+              curl -fsS "https://api.telegram.org/bot${TG_JETON}/sendMessage" \
+                --data-urlencode "chat_id=${TG_CHAT}" \
+                --data-urlencode "text=Audit fusions : ${nb} fusion(s) sans attestation (voir robot-pr)" > /dev/null || echo "::warning::alerte Telegram non envoyée"
+            fi
+            exit 1
+          fi
