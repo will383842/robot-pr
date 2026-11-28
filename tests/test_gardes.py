@@ -314,10 +314,12 @@ class Attester(unittest.TestCase):
     def test_workflow_sensibilite_sur_branche_par_defaut(self):
         t = lire(RACINE / ".github/workflows/relecture.yml")
         self.assertIn(".default_branch", t)
-        self.assertIn("compare/$defaut...$SHA?per_page=100", t)
+        self.assertIn("compare/$defaut...$SHA?per_page=1", t)
+        self.assertIn("gh api \"repos/$DEPOT/compare/", t)
+        self.assertNotIn("--paginate \"repos/$DEPOT/compare", t)
         self.assertNotIn("pulls/$PR/files", t)
         self.assertIn("previous_filename", t)
-        self.assertIn('"$n" -ge 3000', t)
+        self.assertIn('"$n" -ge 300 ]', t)
         self.assertIn("la tête a changé pendant la vérification", t)
 
     def test_config_couvre_les_fichiers_de_garde(self):
@@ -431,8 +433,8 @@ class DecisionSensibilite(unittest.TestCase):
         self.m.pr_sensible(self.DEPOT, 5, self.SHA)
         comp = [a for a in self.appels if any("/compare/" in x for x in a)]
         self.assertEqual(len(comp), 1)
-        self.assertIn(f"repos/{self.DEPOT}/compare/master...{self.SHA}?per_page=100", comp[0])
-        self.assertIn("--paginate", comp[0])
+        self.assertIn(f"repos/{self.DEPOT}/compare/master...{self.SHA}?per_page=1", comp[0])
+        self.assertNotIn("--paginate", comp[0])
         self.assertFalse([a for a in self.appels if any(x.endswith("/pulls/5/files") for x in a)])
 
     def test_labels_pagines(self):
@@ -450,9 +452,13 @@ class DecisionSensibilite(unittest.TestCase):
         self.faux([], compare_rc=1)
         self.assertTrue(self.m.pr_sensible(self.DEPOT, 5, self.SHA))
 
-    def test_surcharge_3000_fichiers(self):
-        self.faux([(f"x/{i}.md", None) for i in range(3000)])
+    def test_surcharge_300_fichiers(self):
+        self.faux([(f"x/{i}.md", None) for i in range(300)])
         self.assertTrue(self.m.pr_sensible(self.DEPOT, 5, self.SHA))
+
+    def test_299_fichiers_non_sensibles(self):
+        self.faux([(f"x/{i}.md", None) for i in range(299)])
+        self.assertFalse(self.m.pr_sensible(self.DEPOT, 5, self.SHA))
 
     def test_lecture_en_echec_donne_sensible(self):
         self.m.gh = lambda args, entree=None: (1, "", "erreur")
