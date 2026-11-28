@@ -74,13 +74,13 @@ def valider_verdict(texte: str, depot: str, pr: int, sha: str, type_: str) -> li
     return anomalies
 
 
-SEUIL_SURCHARGE = 3000  # même seuil que l'étape « pr » de relecture.yml
+SEUIL_SURCHARGE = 300  # le compare GitHub plafonne à 300 fichiers ; même seuil que l'étape « pr » de relecture.yml
 
 
 def decider_sensible(labels, fichiers, categories, changed_files) -> bool:
     """Même règle que l'étape « Vérifier la PR, la tête et la CI » de relecture.yml.
 
-    Sensible si : un label commence par « sensible », OU 3000 fichiers ou plus, OU un
+    Sensible si : un label commence par « sensible », OU 300 fichiers ou plus, OU un
     fichier (ou son ancien nom) correspond à un motif d'une catégorie du dépôt.
     """
     if any(l.startswith("sensible") for l in labels):
@@ -131,7 +131,7 @@ def pr_sensible(depot: str, pr: int, sha: str) -> bool:
         defaut = defaut.strip()
         if rc != 0 or not re.fullmatch(r"[A-Za-z0-9._/-]+", defaut):
             return True
-        rc, s, _ = gh(["api", "--paginate", f"repos/{depot}/compare/{defaut}...{sha}?per_page=100"])
+        rc, s, _ = gh(["api", f"repos/{depot}/compare/{defaut}...{sha}?per_page=1"])
         if rc != 0:
             return True
         fichiers, total = [], 0
