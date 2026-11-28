@@ -139,17 +139,31 @@ jobs:
           if [ "$total" != "0" ] && [ "$etat" != "success" ]; then
             echo "::error::statut de commit non vert ($etat)"; exit 1
           fi
-          # Sensibilité recalculée d'après les chemins touchés et les labels.
-          if [ "$(jq -r .changed_files "$d/pr.json")" -ge 3000 ]; then
-            cats="surchargee"
+          # Sensibilité : écart entre la branche par défaut du dépôt et le SHA attesté.
+          # Le check vaut pour le SHA, pas pour la base choisie par la PR (pas de pulls/N/files).
+          defaut=$(gh api "repos/$DEPOT" --jq .default_branch || true)
+          cats=""
+          if ! [[ "$defaut" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+            cats="inconnue"
+          elif ! gh api --paginate "repos/$DEPOT/compare/$defaut...$SHA?per_page=100" > "$d/compare.json"; then
+            cats="compare-en-echec"
           else
-            gh api --paginate "repos/$DEPOT/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)' > "$d/fichiers.txt"
-            cats=$(jq -r --arg d "$DEPOT" --rawfile f "$d/fichiers.txt" '
-              ($f | split("\n") | map(select(length > 0))) as $fs
-              | .depots[$d].categories | to_entries
-              | map(select(any(.value[]; . as $re | any($fs[]; test($re)))) | .key) | join(",")' config/chemins-sensibles.json)
+            n=$(jq -s '[.[].files | length] | add' "$d/compare.json" || true)
+            if ! [[ "$n" =~ ^[0-9]+$ ]] || [ "$n" -ge 3000 ]; then
+              cats="surchargee"
+            else
+              jq -r '.files[]? | .filename, (.previous_filename // empty)' "$d/compare.json" > "$d/fichiers.txt"
+              cats=$(jq -r --arg d "$DEPOT" --rawfile f "$d/fichiers.txt" '
+                ($f | split("\n") | map(select(length > 0))) as $fs
+                | .depots[$d].categories | to_entries
+                | map(select(any(.value[]; . as $re | any($fs[]; test($re)))) | .key) | join(",")' config/chemins-sensibles.json)
+            fi
           fi
-          lab=$(jq -r '[.labels[].name | select(startswith("sensible"))] | join(",")' "$d/pr.json")
+          # Seconde lecture de la PR : la tête ne doit pas avoir bougé pendant le calcul.
+          gh api "repos/$DEPOT/pulls/$PR" > "$d/pr2.json"
+          [ "$(jq -r .state "$d/pr2.json")" = "open" ] || { echo "::error::PR non ouverte"; exit 1; }
+          [ "$(jq -r .head.sha "$d/pr2.json")" = "$SHA" ] || { echo "::error::la tête a changé pendant la vérification"; exit 1; }
+          lab=$(jq -r '[.labels[].name | select(startswith("sensible"))] | join(",")' "$d/pr2.json")
           sensible=non
           if [ -n "$cats" ] || [ -n "$lab" ]; then sensible=oui; fi
           echo "sensible=$sensible" >> "$GITHUB_OUTPUT"
