@@ -215,15 +215,15 @@ jobs:
           set -euo pipefail
           [ -n "$APP_SLUG" ] || { echo "::error::RELECTURE_APP_SLUG absente"; exit 1; }
           date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          poser() { # nom conclusion titre
-            jq -n --arg n "$1" --arg s "$SHA" --arg c "$2" --arg t "$3" --arg e "$EMPREINTE" --arg m "$MODELE" --arg d "$date" --arg u "$DETAILS_URL" \
+          poser() { # nom conclusion titre [modele : seulement pour un check réellement attesté]
+            jq -n --arg n "$1" --arg s "$SHA" --arg c "$2" --arg t "$3" --arg e "$EMPREINTE" --arg m "${4:-}" --arg d "$date" --arg u "$DETAILS_URL" \
               '{name:$n, head_sha:$s, details_url:$u, status:"completed", conclusion:$c, completed_at:$d,
-                output:{title:$t, summary:("Modèle : " + $m + "\nEmpreinte : " + $e + "\nDate : " + $d)}}' > "$RUNNER_TEMP/check.json"
+                output:{title:$t, summary:((if $m != "" then "Modèle : " + $m + "\n" else "" end) + "Empreinte : " + $e + "\nDate : " + $d)}}' > "$RUNNER_TEMP/check.json"
             [ -s "$RUNNER_TEMP/check.json" ] || { echo "::error::charge vide"; exit 1; }
             gh api -X POST "repos/$DEPOT/check-runs" --input "$RUNNER_TEMP/check.json" > /dev/null
           }
           if [ "$TYPE" = "opus" ]; then
-            poser relecture-opus success "Relecture attestée ($MODELE)"
+            poser relecture-opus success "Relecture attestée ($MODELE)" "$MODELE"
             if [ "$SENSIBLE" = "non" ]; then
               poser relecture-audit neutral "Audit non concerné"
             else
@@ -235,6 +235,6 @@ jobs:
               fi
             fi
           else
-            poser relecture-audit success "Audit attesté ($MODELE)"
+            poser relecture-audit success "Audit attesté ($MODELE)" "$MODELE"
           fi
           echo "Check posé, type $TYPE, modèle $MODELE, sensible=$SENSIBLE" >> "$GITHUB_STEP_SUMMARY"
