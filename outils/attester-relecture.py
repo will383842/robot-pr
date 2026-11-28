@@ -6,11 +6,16 @@ Usage :
 
 Le fichier de verdict doit contenir, chacune sur sa ligne :
     VERDICT : BON
-    MODELE : opus
+    MODELE : opus        (ou sonnet pour le type opus ; audit exige opus)
     TYPE : opus          (ou audit, comme --type)
     DEPOT : <proprietaire/nom>
     PR : <numéro>
     SHA : <tête actuelle de la PR>
+
+Règle du 28/11 : relecture Sonnet par défaut, Opus pour ce qui est sensible. Ce script
+accepte MODELE opus ou sonnet pour le type opus, et seulement opus pour le type audit.
+Il ne connaît pas la sensibilité de la PR : c'est relecture.yml qui refuse « sonnet »
+sur une PR sensible.
 
 Le verdict COMPLET est déposé dans le dépôt privé du journal, par l'API, en PUT
 fichier par fichier avec --input (règle du 28/11 : jamais de commit depuis un clone).
@@ -37,6 +42,7 @@ def normaliser(octets: bytes) -> bytes:
     return octets.replace(b"\r\n", b"\n")
 
 
+MODELES_PAR_TYPE = {"opus": ("opus", "sonnet"), "audit": ("opus",)}
 CLES = ("VERDICT", "MODELE", "TYPE", "DEPOT", "PR", "SHA")
 RE_LIGNE_CLE = re.compile(r"^\s*(" + "|".join(CLES) + r")\s*:")
 
@@ -46,12 +52,15 @@ def valider_verdict(texte: str, depot: str, pr: int, sha: str, type_: str) -> li
 
     Exactement UNE ligne par clé, identique à l'attendue, sans espace en trop :
     même règle que le contrôle shell de relecture.yml.
+    MODELE : opus ou sonnet pour le type opus ; opus seulement pour le type audit.
     """
     lignes = {l.rstrip("\r") for l in texte.splitlines()}
     toutes = [l.rstrip("\r") for l in texte.splitlines()]
+    modeles = MODELES_PAR_TYPE.get(type_, ("opus",))
+    modele = next((m for m in modeles if f"MODELE : {m}" in lignes), modeles[0])
     attendues = {
         "VERDICT": "VERDICT : BON",
-        "MODELE": "MODELE : opus",
+        "MODELE": f"MODELE : {modele}",
         "TYPE": f"TYPE : {type_}",
         "DEPOT": f"DEPOT : {depot}",
         "PR": f"PR : {pr}",
