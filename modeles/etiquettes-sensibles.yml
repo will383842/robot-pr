@@ -1,0 +1,42 @@
+# Modèle à copier dans .github/workflows/ de chaque dépôt suivi.
+# Pose les labels sensible:argent, sensible:donnees, sensible:securite et
+# sensible:migration d'après les chemins touchés. Les labels ne font qu'ajouter :
+# la sensibilité réelle est recalculée par la barrière de relecture.
+name: etiquettes-sensibles
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, unlabeled]
+
+permissions: {}
+
+concurrency:
+  group: etiquettes-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  etiqueter:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+    permissions:
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.number }}
+    steps:
+      - name: Poser les labels
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://raw.githubusercontent.com/will383842/robot-pr/main/config/chemins-sensibles.json" -o "$RUNNER_TEMP/cfg.json"
+          [ -s "$RUNNER_TEMP/cfg.json" ] || { echo "::error::configuration vide"; exit 1; }
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" \
+            --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/fichiers.txt"
+          jq -r --arg d "$GITHUB_REPOSITORY" --rawfile f "$RUNNER_TEMP/fichiers.txt" '
+            ($f | split("\n") | map(select(length > 0))) as $fs
+            | .depots[$d].categories | to_entries
+            | map(select(any(.value[]; . as $re | any($fs[]; test($re)))) | .key)[]' "$RUNNER_TEMP/cfg.json" > "$RUNNER_TEMP/cats.txt"
+          while read -r c; do
+            [ -n "$c" ] || continue
+            gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/labels" -f "labels[]=sensible:$c" > /dev/null
+          done < "$RUNNER_TEMP/cats.txt"

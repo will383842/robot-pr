@@ -1,0 +1,31 @@
+{
+  "name": "barriere-relecture",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": {
+    "ref_name": {
+      "include": ["~DEFAULT_BRANCH"],
+      "exclude": []
+    }
+  },
+  "bypass_actors": [
+    {
+      "actor_id": 5,
+      "actor_type": "RepositoryRole",
+      "bypass_mode": "pull_request"
+    }
+  ],
+  "rules": [
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": false,
+        "do_not_enforce_on_create": false,
+        "required_status_checks": [
+          { "context": "relecture-opus", "integration_id": "__ID_NUMERIQUE_APP_RELECTURE__" },
+          { "context": "relecture-audit", "integration_id": "__ID_NUMERIQUE_APP_RELECTURE__" }
+        ]
+      }
+    }
+  ]
+}

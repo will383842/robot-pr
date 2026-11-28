@@ -1,0 +1,116 @@
+{
+  "version": 1,
+  "commentaire": "Motifs (expressions régulières) de chemins sensibles par dépôt, déduits de l'arborescence publique le 2026-11-28. Une PR qui touche l'un d'eux exige aussi l'attestation d'audit.",
+  "depots": {
+    "will383842/usine-axion-ia-public": {
+      "branche": "main",
+      "categories": {
+        "argent": [
+          "^src/contrats/plafond\\.ts$",
+          "^src/commandes/",
+          "(?i)(facturation|paiement|stripe|commission|tarif|billing)"
+        ],
+        "donnees": [
+          "^src/(import|export|opposition|donnees|agregats)/",
+          "^src/lib/(base|bases-copie|empreinte-bases)\\.ts$",
+          "^tests/fixtures-bases/"
+        ],
+        "securite": [
+          "^src/auth/",
+          "^src/services/auth\\.ts$",
+          "^src/lib/jeton-session\\.ts$",
+          "^src/proxy\\.ts$",
+          "^src/passerelles/",
+          "^\\.github/",
+          "^Dockerfile"
+        ],
+        "migration": [
+          "^migrations/"
+        ]
+      }
+    },
+    "will383842/axion-crm-pro": {
+      "branche": "main",
+      "categories": {
+        "argent": [
+          "(?i)^backend/(app|routes|config)/.*(factur|paiement|payment|stripe|commission|billing)"
+        ],
+        "donnees": [
+          "^backend/app/Crm/",
+          "^backend/app/Envoi/(Conformite|Desinscription)/",
+          "^backend/database/(seeders|perf)/",
+          "^infra/(postgres|scripts/droits-role-applicatif\\.sql)",
+          "^_IMPORTS/"
+        ],
+        "securite": [
+          "^backend/config/(auth|double_auth|cors)\\.php$",
+          "^backend/app/Http/Middleware/",
+          "^infra/(caddy|terraform|runbooks/05-rotate-secrets\\.md|serveur-envoi/(passerelle|injection))",
+          "^envoi-serveur/contrat/",
+          "^\\.github/",
+          "^Dockerfile"
+        ],
+        "migration": [
+          "^backend/database/migrations/"
+        ]
+      }
+    },
+    "will383842/axion-ia": {
+      "branche": "main",
+      "categories": {
+        "argent": [
+          "^src/server/(paiements-sortants|garanties-journee-ia)/",
+          "^src/features/apporteurs-reseau/",
+          "^src/app/apporteur/",
+          "(?i)(factur|invoice|commission|stripe|acompte|paiement|payment|tarif|pricing|cgv)"
+        ],
+        "donnees": [
+          "^src/server/(rgpd|crm-sync|clients|partners|partners-sync|recrutement|newsletter|portail|pieces|registre-entreprises)/",
+          "^src/features/(conformite-rgpd|dossier-client)/",
+          "^prisma/seeds/"
+        ],
+        "securite": [
+          "^src/server/auth/",
+          "^src/proxy\\.ts$",
+          "^src/env\\.ts$",
+          "^src/app/api/",
+          "^infra/",
+          "^scripts/vps/",
+          "^\\.github/",
+          "^Dockerfile"
+        ],
+        "migration": [
+          "^prisma/migrations/",
+          "^prisma/schema\\.prisma$"
+        ]
+      }
+    },
+    "will383842/studio-axion-ia-public": {
+      "branche": "master",
+      "categories": {
+        "argent": [
+          "^src/services/cle-depense-usine\\.ts$",
+          "^src/domaine/cout-video\\.ts$",
+          "^src/fournisseurs/",
+          "(?i)(facturation|depense|budget|plafond)"
+        ],
+        "donnees": [
+          "^src/donnees/",
+          "^src/domaine/(avis-client|ciblage)/"
+        ],
+        "securite": [
+          "^src/services/auth\\.ts$",
+          "^src/services/socle-will\\.ts$",
+          "^src/app/api/",
+          "^src/briques/droits/",
+          "^outils/gardes/",
+          "^\\.github/",
+          "^Dockerfile"
+        ],
+        "migration": [
+          "^src/services/migrations/"
+        ]
+      }
+    }
+  }
+}
