@@ -6,11 +6,16 @@ Usage :
 
 Le fichier de verdict doit contenir, chacune sur sa ligne :
     VERDICT : BON
-    MODELE : opus
+    MODELE : opus        (ou sonnet pour le type opus ; audit exige opus)
     TYPE : opus          (ou audit, comme --type)
     DEPOT : <proprietaire/nom>
     PR : <numéro>
     SHA : <tête actuelle de la PR>
+
+Règle du 28/11 : relecture Sonnet par défaut, Opus pour ce qui est sensible. Ce script
+accepte MODELE opus ou sonnet pour le type opus, et seulement opus pour le type audit.
+Il ne connaît pas la sensibilité de la PR : c'est relecture.yml qui refuse « sonnet »
+sur une PR sensible.
 
 Le verdict COMPLET est déposé dans le dépôt privé du journal, par l'API, en PUT
 fichier par fichier avec --input (règle du 28/11 : jamais de commit depuis un clone).
@@ -37,6 +42,7 @@ def normaliser(octets: bytes) -> bytes:
     return octets.replace(b"\r\n", b"\n")
 
 
+MODELES_PAR_TYPE = {"opus": ("opus", "sonnet"), "audit": ("opus",)}
 CLES = ("VERDICT", "MODELE", "TYPE", "DEPOT", "PR", "SHA")
 RE_LIGNE_CLE = re.compile(r"^\s*(" + "|".join(CLES) + r")\s*:")
 
@@ -46,12 +52,15 @@ def valider_verdict(texte: str, depot: str, pr: int, sha: str, type_: str) -> li
 
     Exactement UNE ligne par clé, identique à l'attendue, sans espace en trop :
     même règle que le contrôle shell de relecture.yml.
+    MODELE : opus ou sonnet pour le type opus ; opus seulement pour le type audit.
     """
     lignes = {l.rstrip("\r") for l in texte.splitlines()}
     toutes = [l.rstrip("\r") for l in texte.splitlines()]
+    modeles = MODELES_PAR_TYPE.get(type_, ("opus",))
+    modele = next((m for m in modeles if f"MODELE : {m}" in lignes), modeles[0])
     attendues = {
         "VERDICT": "VERDICT : BON",
-        "MODELE": "MODELE : opus",
+        "MODELE": f"MODELE : {modele}",
         "TYPE": f"TYPE : {type_}",
         "DEPOT": f"DEPOT : {depot}",
         "PR": f"PR : {pr}",
@@ -63,6 +72,87 @@ def valider_verdict(texte: str, depot: str, pr: int, sha: str, type_: str) -> li
         if len(trouvees) != 1 or trouvees[0] != attendue or attendue not in lignes:
             anomalies.append(attendue)
     return anomalies
+
+
+SEUIL_SURCHARGE = 300  # le compare GitHub plafonne à 300 fichiers ; même seuil que l'étape « pr » de relecture.yml
+
+
+def decider_sensible(labels, fichiers, categories, changed_files) -> bool:
+    """Même règle que l'étape « Vérifier la PR, la tête et la CI » de relecture.yml.
+
+    Sensible si : un label commence par « sensible », OU 300 fichiers ou plus, OU un
+    fichier (ou son ancien nom) correspond à un motif d'une catégorie du dépôt.
+    """
+    if any(l.startswith("sensible") for l in labels):
+        return True
+    if changed_files >= SEUIL_SURCHARGE:
+        return True
+    for motifs in categories.values():
+        for motif in motifs:
+            rx = re.compile(motif)
+            if any(rx.search(f) for f in fichiers):
+                return True
+    return False
+
+
+def charger_config() -> dict:
+    local = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "config", "chemins-sensibles.json")
+    if os.path.isfile(local):
+        with open(local, encoding="utf-8") as f:
+            return json.load(f)
+    rc, sortie, _ = gh(["api", "-H", "Accept: application/vnd.github.raw+json",
+                        f"repos/{DEPOT_ROBOT}/contents/config/chemins-sensibles.json"])
+    if rc != 0:
+        raise RuntimeError("configuration illisible")
+    return json.loads(sortie)
+
+
+def _objets_json(texte: str) -> list:
+    """Sortie de « gh api --paginate » : objets JSON concaténés, un par page."""
+    dec, i, objs = json.JSONDecoder(), 0, []
+    texte = texte.strip()
+    while i < len(texte):
+        obj, i = dec.raw_decode(texte, i)
+        objs.append(obj)
+        while i < len(texte) and texte[i].isspace():
+            i += 1
+    return objs
+
+
+def pr_sensible(depot: str, pr: int, sha: str) -> bool:
+    """True si la PR est sensible OU si la lecture échoue (refus par prudence).
+
+    Même règle que relecture.yml : fichiers = écart entre la BRANCHE PAR DÉFAUT du dépôt
+    et le SHA de tête (jamais la base choisie par la PR), puis seconde lecture de la tête.
+    """
+    try:
+        categories = charger_config()["depots"][depot]["categories"]
+        rc, defaut, _ = gh(["api", f"repos/{depot}", "--jq", ".default_branch"])
+        defaut = defaut.strip()
+        if rc != 0 or not re.fullmatch(r"[A-Za-z0-9._/-]+", defaut):
+            return True
+        rc, s, _ = gh(["api", f"repos/{depot}/compare/{defaut}...{sha}?per_page=1"])
+        if rc != 0:
+            return True
+        fichiers, total = [], 0
+        for page in _objets_json(s):
+            for f in page.get("files") or []:
+                total += 1
+                fichiers.append(f["filename"])
+                if f.get("previous_filename"):
+                    fichiers.append(f["previous_filename"])
+        rc, s, _ = gh(["api", "--paginate", f"repos/{depot}/issues/{pr}/labels", "--jq", ".[].name"])
+        if rc != 0:
+            return True
+        labels = [l for l in s.splitlines() if l]
+        sensible = decider_sensible(labels, fichiers, categories, total)
+        # Seconde lecture : la tête ne doit pas avoir bougé pendant le calcul.
+        rc, s, _ = gh(["api", f"repos/{depot}/pulls/{pr}", "--jq", ".head.sha"])
+        if rc != 0 or s.strip() != sha:
+            return True
+        return sensible
+    except Exception:
+        return True
 
 
 def chemin_journal(depot: str, pr: int, sha: str, type_: str) -> str:
@@ -113,6 +203,11 @@ def main(argv=None) -> int:
         for m in manquantes:
             print("  - " + m, file=sys.stderr)
         return 4
+
+    if a.type_ == "opus" and "MODELE : sonnet" in texte.splitlines():
+        if pr_sensible(a.depot, a.pr, sha):
+            print("ERREUR : PR sensible : relecture Opus exigée", file=sys.stderr)
+            return 8
 
     empreinte = hashlib.sha256(octets).hexdigest()
     chemin = chemin_journal(a.depot, a.pr, sha, a.type_)

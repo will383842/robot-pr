@@ -288,8 +288,59 @@ class Attester(unittest.TestCase):
         self.assertEqual(self.m.valider_verdict(self.verdict(), "will383842/axion-ia", 12, self.SHA, "opus"), [])
 
     def test_verdict_refuse(self):
-        for ch in ({"VERDICT": "DEFAUT"}, {"MODELE": "sonnet"}, {"SHA": "b" * 40}, {"PR": "13"}, {"TYPE": "audit"}):
+        for ch in ({"VERDICT": "DEFAUT"}, {"MODELE": "haiku"}, {"SHA": "b" * 40}, {"PR": "13"}, {"TYPE": "audit"}):
             self.assertTrue(self.m.valider_verdict(self.verdict(**ch), "will383842/axion-ia", 12, self.SHA, "opus"), ch)
+
+    def test_modele_opus_et_sonnet_acceptes_pour_type_opus(self):
+        for m in ("opus", "sonnet"):
+            self.assertEqual(self.m.valider_verdict(self.verdict(MODELE=m), "will383842/axion-ia", 12, self.SHA, "opus"), [], m)
+
+    def test_sonnet_refuse_pour_type_audit(self):
+        v = self.verdict(MODELE="sonnet", TYPE="audit")
+        self.assertTrue(self.m.valider_verdict(v, "will383842/axion-ia", 12, self.SHA, "audit"))
+        v = self.verdict(MODELE="opus", TYPE="audit")
+        self.assertEqual(self.m.valider_verdict(v, "will383842/axion-ia", 12, self.SHA, "audit"), [])
+
+    def test_haiku_refuse(self):
+        for t in ("opus", "audit"):
+            v = self.verdict(MODELE="haiku", TYPE=t)
+            self.assertTrue(self.m.valider_verdict(v, "will383842/axion-ia", 12, self.SHA, t), t)
+
+    def test_deux_lignes_modele_refusees(self):
+        for a, b in (("opus", "sonnet"), ("sonnet", "opus"), ("sonnet", "sonnet"), ("opus", "opus")):
+            v = self.verdict(MODELE=a) + f"MODELE : {b}\n"
+            self.assertTrue(self.m.valider_verdict(v, "will383842/axion-ia", 12, self.SHA, "opus"), (a, b))
+
+    def test_workflow_sensibilite_sur_branche_par_defaut(self):
+        t = lire(RACINE / ".github/workflows/relecture.yml")
+        self.assertIn(".default_branch", t)
+        self.assertIn("compare/$defaut...$SHA?per_page=1", t)
+        self.assertIn("gh api \"repos/$DEPOT/compare/", t)
+        self.assertNotIn("--paginate \"repos/$DEPOT/compare", t)
+        self.assertNotIn("pulls/$PR/files", t)
+        self.assertIn("previous_filename", t)
+        self.assertIn('"$n" -ge 300 ]', t)
+        self.assertIn("la tête a changé pendant la vérification", t)
+
+    def test_config_couvre_les_fichiers_de_garde(self):
+        cfg = json.loads(lire(RACINE / "config/chemins-sensibles.json"))
+        for depot, v in cfg["depots"].items():
+            motifs = [re.compile(m) for m in v["categories"]["securite"]]
+            for chemin in (".github/workflows/ci.yml", "Dockerfile", "Dockerfile.coolify-pull", "package.json",
+                           "pnpm-lock.yaml", ".env", ".env.production", ".npmrc"):
+                self.assertTrue(any(r.search(chemin) for r in motifs), (depot, chemin))
+        axion = [re.compile(m) for cat in cfg["depots"]["will383842/axion-ia"]["categories"].values() for m in cat]
+        for chemin in ("next.config.ts", "next.config.mjs", "src/lib/prisma.ts", "src/lib/redis.ts"):
+            self.assertTrue(any(r.search(chemin) for r in axion), chemin)
+
+    def test_workflow_sonnet_refuse_sur_pr_sensible(self):
+        t = lire(RACINE / ".github/workflows/relecture.yml")
+        self.assertIn("SENSIBLE: ${{ steps.pr.outputs.sensible }}", t)
+        self.assertIn("PR sensible : relecture Opus exigée", t)
+        self.assertIn('grep -Fxq -- "MODELE : sonnet"', t)
+        self.assertIn('[ "$TYPE" = "opus" ] && grep -Fxq', t)
+        self.assertIn("Relecture attestée ($MODELE)", t)
+        self.assertNotIn("relecture-sonnet", t)
 
     def test_espaces_en_trop_refuses(self):
         for ligne in ("VERDICT : BON ", " VERDICT : BON", "	VERDICT : BON", "VERDICT  : BON", "VERDICT: BON"):
@@ -322,6 +373,118 @@ class Attester(unittest.TestCase):
             f = os.path.join(d, "v.md")
             open(f, "w").close()
             self.assertEqual(self.m.main(["will383842/axion-ia", "12", f]), 2)
+
+
+class DecisionSensibilite(unittest.TestCase):
+    CAT = {"argent": ["^src/commandes/", "(?i)(facturation|stripe)"], "securite": ["^\\.github/"]}
+
+    def setUp(self):
+        self.m = charger_attester()
+
+    def test_label_sensible(self):
+        self.assertTrue(self.m.decider_sensible(["sensible:argent"], ["README.md"], self.CAT, 1))
+
+    def test_chemin_sensible(self):
+        self.assertTrue(self.m.decider_sensible([], ["src/commandes/a.ts"], self.CAT, 1))
+        self.assertTrue(self.m.decider_sensible([], ["docs/Facturation.md"], self.CAT, 1))
+
+    def test_ni_label_ni_chemin(self):
+        self.assertFalse(self.m.decider_sensible(["autre"], ["README.md"], self.CAT, 1))
+
+    def test_pr_surchargee(self):
+        self.assertTrue(self.m.decider_sensible([], [], self.CAT, 3000))
+
+    DEPOT = "will383842/usine-axion-ia-public"
+    SHA = "e" * 40
+
+    def faux(self, fichiers, labels=(), defaut="main", tete=None, compare_rc=0):
+        """gh simulé ; enregistre les appels. fichiers : liste de (nom, ancien_nom|None)."""
+        NL = chr(10)
+        self.appels = []
+        tete = tete or self.SHA
+
+        def gh(args, entree=None):
+            self.appels.append(list(args))
+            u = args[2] if args[1] == "--paginate" else args[1]
+            if u.endswith("/labels"):
+                return 0, NL.join(labels), ""
+            if "/compare/" in u:
+                if compare_rc:
+                    return 1, "", "erreur"
+                page = {"files": [dict(filename=n, **({"previous_filename": o} if o else {})) for n, o in fichiers]}
+                return 0, json.dumps(page), ""
+            if u.endswith("/pulls/5"):
+                return 0, tete + NL, ""
+            if u == f"repos/{self.DEPOT}":
+                return 0, defaut + NL, ""
+            return 1, "", ""
+        self.m.gh = gh
+
+    def test_pr_non_sensible(self):
+        self.faux([("README.md", None)])
+        self.assertFalse(self.m.pr_sensible(self.DEPOT, 5, self.SHA))
+
+    def test_fichier_renomme_previous_filename(self):
+        self.faux([("docs/ancien-nom-inoffensif.md", "src/auth/secret.ts")])
+        self.assertTrue(self.m.pr_sensible(self.DEPOT, 5, self.SHA))
+
+    def test_compare_sur_branche_par_defaut_pas_sur_la_base(self):
+        self.faux([("README.md", None)], defaut="master")
+        self.m.pr_sensible(self.DEPOT, 5, self.SHA)
+        comp = [a for a in self.appels if any("/compare/" in x for x in a)]
+        self.assertEqual(len(comp), 1)
+        self.assertIn(f"repos/{self.DEPOT}/compare/master...{self.SHA}?per_page=1", comp[0])
+        self.assertNotIn("--paginate", comp[0])
+        self.assertFalse([a for a in self.appels if any(x.endswith("/pulls/5/files") for x in a)])
+
+    def test_labels_pagines(self):
+        self.faux([("README.md", None)], labels=["sensible:argent"])
+        self.assertTrue(self.m.pr_sensible(self.DEPOT, 5, self.SHA))
+        lab = [a for a in self.appels if any(x.endswith("/labels") for x in a)]
+        self.assertIn("--paginate", lab[0])
+
+    def test_seconde_lecture_de_la_tete(self):
+        self.faux([("README.md", None)], tete="f" * 40)
+        self.assertTrue(self.m.pr_sensible(self.DEPOT, 5, self.SHA))
+        self.assertTrue([a for a in self.appels if a[1].endswith("/pulls/5") or a[-1:] == [".head.sha"]])
+
+    def test_compare_en_echec_donne_sensible(self):
+        self.faux([], compare_rc=1)
+        self.assertTrue(self.m.pr_sensible(self.DEPOT, 5, self.SHA))
+
+    def test_surcharge_300_fichiers(self):
+        self.faux([(f"x/{i}.md", None) for i in range(300)])
+        self.assertTrue(self.m.pr_sensible(self.DEPOT, 5, self.SHA))
+
+    def test_299_fichiers_non_sensibles(self):
+        self.faux([(f"x/{i}.md", None) for i in range(299)])
+        self.assertFalse(self.m.pr_sensible(self.DEPOT, 5, self.SHA))
+
+    def test_lecture_en_echec_donne_sensible(self):
+        self.m.gh = lambda args, entree=None: (1, "", "erreur")
+        self.assertTrue(self.m.pr_sensible(self.DEPOT, 5, self.SHA))
+
+    def test_depot_inconnu_donne_sensible(self):
+        self.faux([("README.md", None)])
+        self.assertTrue(self.m.pr_sensible("will383842/inconnu", 5, self.SHA))
+
+    def test_main_sonnet_refuse_si_sensible_sans_put(self):
+        sha = "d" * 40
+        depot = "will383842/axion-ia"
+        import tempfile, os
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "v.md")
+            with open(f, "w", encoding="utf-8", newline="") as fh:
+                fh.write("".join(l + chr(10) for l in [f"VERDICT : BON", f"MODELE : sonnet", f"TYPE : opus", f"DEPOT : {depot}", f"PR : 12", f"SHA : {sha}"]))
+            appels = []
+            def gh(args, entree=None):
+                appels.append(list(args))
+                if args[:2] == ["api", f"repos/{depot}/pulls/12"]:
+                    return 0, sha, ""
+                return 1, "", "erreur"
+            self.m.gh = gh
+            self.assertEqual(self.m.main([depot, "12", f, "--sans-lancement"]), 8)
+        self.assertFalse([a for a in appels if "PUT" in a])
 
 
 class AttesterAvecGhSimule(unittest.TestCase):

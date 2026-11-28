@@ -139,22 +139,38 @@ jobs:
           if [ "$total" != "0" ] && [ "$etat" != "success" ]; then
             echo "::error::statut de commit non vert ($etat)"; exit 1
           fi
-          # Sensibilité recalculée d'après les chemins touchés et les labels.
-          if [ "$(jq -r .changed_files "$d/pr.json")" -ge 3000 ]; then
-            cats="surchargee"
+          # Sensibilité : écart entre la branche par défaut du dépôt et le SHA attesté.
+          # Le check vaut pour le SHA, pas pour la base choisie par la PR (pas de pulls/N/files).
+          # Le compare ne renvoie jamais plus de 300 fichiers, sur une seule page : 300 ou plus = sensible.
+          defaut=$(gh api "repos/$DEPOT" --jq .default_branch || true)
+          cats=""
+          if ! [[ "$defaut" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+            cats="inconnue"
+          elif ! gh api "repos/$DEPOT/compare/$defaut...$SHA?per_page=1" > "$d/compare.json"; then
+            cats="compare-en-echec"
           else
-            gh api --paginate "repos/$DEPOT/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)' > "$d/fichiers.txt"
-            cats=$(jq -r --arg d "$DEPOT" --rawfile f "$d/fichiers.txt" '
-              ($f | split("\n") | map(select(length > 0))) as $fs
-              | .depots[$d].categories | to_entries
-              | map(select(any(.value[]; . as $re | any($fs[]; test($re)))) | .key) | join(",")' config/chemins-sensibles.json)
+            n=$(jq -s '[.[].files | length] | add' "$d/compare.json" || true)
+            if ! [[ "$n" =~ ^[0-9]+$ ]] || [ "$n" -ge 300 ]; then
+              cats="surchargee"
+            else
+              jq -r '.files[]? | .filename, (.previous_filename // empty)' "$d/compare.json" > "$d/fichiers.txt"
+              cats=$(jq -r --arg d "$DEPOT" --rawfile f "$d/fichiers.txt" '
+                ($f | split("\n") | map(select(length > 0))) as $fs
+                | .depots[$d].categories | to_entries
+                | map(select(any(.value[]; . as $re | any($fs[]; test($re)))) | .key) | join(",")' config/chemins-sensibles.json)
+            fi
           fi
-          lab=$(jq -r '[.labels[].name | select(startswith("sensible"))] | join(",")' "$d/pr.json")
+          # Seconde lecture de la PR : la tête ne doit pas avoir bougé pendant le calcul.
+          gh api "repos/$DEPOT/pulls/$PR" > "$d/pr2.json"
+          [ "$(jq -r .state "$d/pr2.json")" = "open" ] || { echo "::error::PR non ouverte"; exit 1; }
+          [ "$(jq -r .head.sha "$d/pr2.json")" = "$SHA" ] || { echo "::error::la tête a changé pendant la vérification"; exit 1; }
+          lab=$(jq -r '[.labels[].name | select(startswith("sensible"))] | join(",")' "$d/pr2.json")
           sensible=non
           if [ -n "$cats" ] || [ -n "$lab" ]; then sensible=oui; fi
           echo "sensible=$sensible" >> "$GITHUB_OUTPUT"
 
       - name: Vérifier l'attestation au journal privé
+        id: attestation
         env:
           GH_TOKEN: ${{ steps.jeton.outputs.token }}
           NOM: ${{ steps.entrees.outputs.nom }}
@@ -163,6 +179,7 @@ jobs:
           SHA: ${{ inputs.sha }}
           TYPE: ${{ inputs.type }}
           EMPREINTE: ${{ inputs.empreinte }}
+          SENSIBLE: ${{ steps.pr.outputs.sensible }}
         run: |
           set -euo pipefail
           f="$RUNNER_TEMP/verdict.md"
@@ -173,11 +190,20 @@ jobs:
           h=$(sha256sum "$f" | cut -d' ' -f1)
           [ "$h" = "$EMPREINTE" ] || { echo "::error::empreinte différente"; exit 1; }
           # Exactement UNE ligne par clé, identique à l'attendue, sans espace en trop.
+          # Modèle : type opus = « opus » ou « sonnet » (Sonnet par défaut, décision du 28/11) ;
+          # « sonnet » est refusé si la PR est sensible ; type audit = « opus » seulement.
           tr -d '\r' < "$f" > "$f.lf"
+          modele=opus
+          if [ "$TYPE" = "opus" ] && grep -Fxq -- "MODELE : sonnet" "$f.lf"; then
+            if [ "$SENSIBLE" != "non" ]; then
+              echo "::error::PR sensible : relecture Opus exigée"; exit 1
+            fi
+            modele=sonnet
+          fi
           for cle in VERDICT MODELE TYPE DEPOT PR SHA; do
             case "$cle" in
               VERDICT) l="VERDICT : BON" ;;
-              MODELE) l="MODELE : opus" ;;
+              MODELE) l="MODELE : $modele" ;;
               TYPE) l="TYPE : $TYPE" ;;
               DEPOT) l="DEPOT : $DEPOT" ;;
               PR) l="PR : $PR" ;;
@@ -187,6 +213,7 @@ jobs:
             ok=$(grep -Fxc -- "$l" "$f.lf" || true)
             [ "$n" = 1 ] && [ "$ok" = 1 ] || { echo "::error::ligne $cle absente, en double ou différente dans le verdict"; exit 1; }
           done
+          echo "modele=$modele" >> "$GITHUB_OUTPUT"
 
       - name: Poser les checks de relecture
         env:
@@ -196,21 +223,22 @@ jobs:
           TYPE: ${{ inputs.type }}
           EMPREINTE: ${{ inputs.empreinte }}
           SENSIBLE: ${{ steps.pr.outputs.sensible }}
+          MODELE: ${{ steps.attestation.outputs.modele }}
           APP_SLUG: ${{ vars.RELECTURE_APP_SLUG }}
           DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           [ -n "$APP_SLUG" ] || { echo "::error::RELECTURE_APP_SLUG absente"; exit 1; }
           date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          poser() { # nom conclusion titre
-            jq -n --arg n "$1" --arg s "$SHA" --arg c "$2" --arg t "$3" --arg e "$EMPREINTE" --arg d "$date" --arg u "$DETAILS_URL" \
+          poser() { # nom conclusion titre [modele : seulement pour un check réellement attesté]
+            jq -n --arg n "$1" --arg s "$SHA" --arg c "$2" --arg t "$3" --arg e "$EMPREINTE" --arg m "${4:-}" --arg d "$date" --arg u "$DETAILS_URL" \
               '{name:$n, head_sha:$s, details_url:$u, status:"completed", conclusion:$c, completed_at:$d,
-                output:{title:$t, summary:("Empreinte : " + $e + "\nDate : " + $d)}}' > "$RUNNER_TEMP/check.json"
+                output:{title:$t, summary:((if $m != "" then "Modèle : " + $m + "\n" else "" end) + "Empreinte : " + $e + "\nDate : " + $d)}}' > "$RUNNER_TEMP/check.json"
             [ -s "$RUNNER_TEMP/check.json" ] || { echo "::error::charge vide"; exit 1; }
             gh api -X POST "repos/$DEPOT/check-runs" --input "$RUNNER_TEMP/check.json" > /dev/null
           }
           if [ "$TYPE" = "opus" ]; then
-            poser relecture-opus success "Relecture attestée"
+            poser relecture-opus success "Relecture attestée ($MODELE)" "$MODELE"
             if [ "$SENSIBLE" = "non" ]; then
               poser relecture-audit neutral "Audit non concerné"
             else
@@ -222,6 +250,6 @@ jobs:
               fi
             fi
           else
-            poser relecture-audit success "Audit attesté"
+            poser relecture-audit success "Audit attesté ($MODELE)" "$MODELE"
           fi
-          echo "Check posé, type $TYPE, sensible=$SENSIBLE" >> "$GITHUB_STEP_SUMMARY"
+          echo "Check posé, type $TYPE, modèle $MODELE, sensible=$SENSIBLE" >> "$GITHUB_STEP_SUMMARY"

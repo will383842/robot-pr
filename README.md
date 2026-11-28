@@ -31,6 +31,8 @@ exigé par un ruleset, après dépôt d'une attestation de relecture dans un jou
 Fichier `relectures/<dépôt>-<PR>-<sha>-<type>.md`, avec ces lignes exactes, EXACTEMENT une par clé (une clé en double, avec espaces en trop ou à valeur différente = refus) :
 `VERDICT : BON`, `MODELE : opus`, `TYPE : opus|audit`, `DEPOT : …`, `PR : …`, `SHA : …`.
 
+Modèle : relecture Sonnet par défaut (`MODELE : sonnet` accepté pour le type `opus`, le check garde le nom `relecture-opus`) ; Opus exigé si la PR est sensible (refus `PR sensible : relecture Opus exigée`) et toujours pour le type `audit`.
+
 ## Ruleset
 
 ```

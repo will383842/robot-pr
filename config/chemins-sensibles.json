@@ -24,7 +24,12 @@
           "^\\.github/",
           "^Dockerfile",
           "^package\\.json$",
-          "^pnpm-lock\\.yaml$"
+          "^pnpm-lock\\.yaml$",
+          "(^|/)\\.env",
+          "^\\.npmrc$",
+          "(^|/)Dockerfile",
+          "(^|/)package\\.json$",
+          "(^|/)pnpm-lock\\.yaml$"
         ],
         "migration": [
           "^migrations/"
@@ -60,7 +65,12 @@
           "^backend/config/session\\.php$",
           "^backend/routes/",
           "^backend/composer\\.(json|lock)$",
-          "^docker-compose"
+          "^docker-compose",
+          "(^|/)\\.env",
+          "^\\.npmrc$",
+          "(^|/)Dockerfile",
+          "(^|/)package\\.json$",
+          "(^|/)pnpm-lock\\.yaml$"
         ],
         "migration": [
           "^backend/database/migrations/"
@@ -103,7 +113,14 @@
           "^Dockerfile",
           "^package\\.json$",
           "^pnpm-lock\\.yaml$",
-          "^\\.npmrc$"
+          "^\\.npmrc$",
+          "(^|/)\\.env",
+          "(^|/)Dockerfile",
+          "(^|/)package\\.json$",
+          "(^|/)pnpm-lock\\.yaml$",
+          "^next\\.config\\.",
+          "^src/lib/prisma\\.ts$",
+          "^src/lib/redis\\.ts$"
         ],
         "migration": [
           "^prisma/migrations/",
@@ -140,7 +157,12 @@
           "^\\.github/",
           "^Dockerfile",
           "^package\\.json$",
-          "^pnpm-lock\\.yaml$"
+          "^pnpm-lock\\.yaml$",
+          "(^|/)\\.env",
+          "^\\.npmrc$",
+          "(^|/)Dockerfile",
+          "(^|/)package\\.json$",
+          "(^|/)pnpm-lock\\.yaml$"
         ],
         "migration": [
           "^src/services/migrations/"
