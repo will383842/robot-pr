@@ -1,0 +1,13 @@
+name: sonde
+on:
+  workflow_dispatch:
+    inputs:
+      valeur:
+        description: "sonde"
+        required: true
+permissions: {}
+jobs:
+  sonde:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "sonde executee"
