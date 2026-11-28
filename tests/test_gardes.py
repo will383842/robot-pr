@@ -288,8 +288,37 @@ class Attester(unittest.TestCase):
         self.assertEqual(self.m.valider_verdict(self.verdict(), "will383842/axion-ia", 12, self.SHA, "opus"), [])
 
     def test_verdict_refuse(self):
-        for ch in ({"VERDICT": "DEFAUT"}, {"MODELE": "sonnet"}, {"SHA": "b" * 40}, {"PR": "13"}, {"TYPE": "audit"}):
+        for ch in ({"VERDICT": "DEFAUT"}, {"MODELE": "haiku"}, {"SHA": "b" * 40}, {"PR": "13"}, {"TYPE": "audit"}):
             self.assertTrue(self.m.valider_verdict(self.verdict(**ch), "will383842/axion-ia", 12, self.SHA, "opus"), ch)
+
+    def test_modele_opus_et_sonnet_acceptes_pour_type_opus(self):
+        for m in ("opus", "sonnet"):
+            self.assertEqual(self.m.valider_verdict(self.verdict(MODELE=m), "will383842/axion-ia", 12, self.SHA, "opus"), [], m)
+
+    def test_sonnet_refuse_pour_type_audit(self):
+        v = self.verdict(MODELE="sonnet", TYPE="audit")
+        self.assertTrue(self.m.valider_verdict(v, "will383842/axion-ia", 12, self.SHA, "audit"))
+        v = self.verdict(MODELE="opus", TYPE="audit")
+        self.assertEqual(self.m.valider_verdict(v, "will383842/axion-ia", 12, self.SHA, "audit"), [])
+
+    def test_haiku_refuse(self):
+        for t in ("opus", "audit"):
+            v = self.verdict(MODELE="haiku", TYPE=t)
+            self.assertTrue(self.m.valider_verdict(v, "will383842/axion-ia", 12, self.SHA, t), t)
+
+    def test_deux_lignes_modele_refusees(self):
+        for a, b in (("opus", "sonnet"), ("sonnet", "opus"), ("sonnet", "sonnet"), ("opus", "opus")):
+            v = self.verdict(MODELE=a) + f"MODELE : {b}\n"
+            self.assertTrue(self.m.valider_verdict(v, "will383842/axion-ia", 12, self.SHA, "opus"), (a, b))
+
+    def test_workflow_sonnet_refuse_sur_pr_sensible(self):
+        t = lire(RACINE / ".github/workflows/relecture.yml")
+        self.assertIn("SENSIBLE: ${{ steps.pr.outputs.sensible }}", t)
+        self.assertIn("PR sensible : relecture Opus exigée", t)
+        self.assertIn('grep -Fxq -- "MODELE : sonnet"', t)
+        self.assertIn('[ "$TYPE" = "opus" ] && grep -Fxq', t)
+        self.assertIn("Relecture attestée ($MODELE)", t)
+        self.assertNotIn("relecture-sonnet", t)
 
     def test_espaces_en_trop_refuses(self):
         for ligne in ("VERDICT : BON ", " VERDICT : BON", "	VERDICT : BON", "VERDICT  : BON", "VERDICT: BON"):
