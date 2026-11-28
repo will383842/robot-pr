@@ -74,6 +74,63 @@ def valider_verdict(texte: str, depot: str, pr: int, sha: str, type_: str) -> li
     return anomalies
 
 
+SEUIL_SURCHARGE = 3000  # même seuil que l'étape « pr » de relecture.yml
+
+
+def decider_sensible(labels, fichiers, categories, changed_files) -> bool:
+    """Même règle que l'étape « Vérifier la PR, la tête et la CI » de relecture.yml.
+
+    Sensible si : un label commence par « sensible », OU 3000 fichiers ou plus, OU un
+    fichier (ou son ancien nom) correspond à un motif d'une catégorie du dépôt.
+    """
+    if any(l.startswith("sensible") for l in labels):
+        return True
+    if changed_files >= SEUIL_SURCHARGE:
+        return True
+    for motifs in categories.values():
+        for motif in motifs:
+            rx = re.compile(motif)
+            if any(rx.search(f) for f in fichiers):
+                return True
+    return False
+
+
+def charger_config() -> dict:
+    local = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "config", "chemins-sensibles.json")
+    if os.path.isfile(local):
+        with open(local, encoding="utf-8") as f:
+            return json.load(f)
+    rc, sortie, _ = gh(["api", "-H", "Accept: application/vnd.github.raw+json",
+                        f"repos/{DEPOT_ROBOT}/contents/config/chemins-sensibles.json"])
+    if rc != 0:
+        raise RuntimeError("configuration illisible")
+    return json.loads(sortie)
+
+
+def pr_sensible(depot: str, pr: int) -> bool:
+    """True si la PR est sensible OU si la lecture échoue (refus par prudence)."""
+    try:
+        categories = charger_config()["depots"][depot]["categories"]
+        rc, s, _ = gh(["api", f"repos/{depot}/issues/{pr}/labels", "--jq", ".[].name"])
+        if rc != 0:
+            return True
+        labels = [l for l in s.splitlines() if l]
+        rc, s, _ = gh(["api", f"repos/{depot}/pulls/{pr}", "--jq", ".changed_files"])
+        if rc != 0:
+            return True
+        changed = int(s.strip())
+        fichiers = []
+        if changed < SEUIL_SURCHARGE:
+            rc, s, _ = gh(["api", "--paginate", f"repos/{depot}/pulls/{pr}/files",
+                           "--jq", ".[] | .filename, (.previous_filename // empty)"])
+            if rc != 0:
+                return True
+            fichiers = [l for l in s.splitlines() if l]
+        return decider_sensible(labels, fichiers, categories, changed)
+    except Exception:
+        return True
+
+
 def chemin_journal(depot: str, pr: int, sha: str, type_: str) -> str:
     nom = depot.split("/", 1)[1]
     return f"relectures/{nom}-{pr}-{sha}-{type_}.md"
@@ -122,6 +179,11 @@ def main(argv=None) -> int:
         for m in manquantes:
             print("  - " + m, file=sys.stderr)
         return 4
+
+    if a.type_ == "opus" and "MODELE : sonnet" in texte.splitlines():
+        if pr_sensible(a.depot, a.pr):
+            print("ERREUR : PR sensible : relecture Opus exigée", file=sys.stderr)
+            return 8
 
     empreinte = hashlib.sha256(octets).hexdigest()
     chemin = chemin_journal(a.depot, a.pr, sha, a.type_)
