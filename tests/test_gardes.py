@@ -353,6 +353,62 @@ class Attester(unittest.TestCase):
             self.assertEqual(self.m.main(["will383842/axion-ia", "12", f]), 2)
 
 
+class DecisionSensibilite(unittest.TestCase):
+    CAT = {"argent": ["^src/commandes/", "(?i)(facturation|stripe)"], "securite": ["^\\.github/"]}
+
+    def setUp(self):
+        self.m = charger_attester()
+
+    def test_label_sensible(self):
+        self.assertTrue(self.m.decider_sensible(["sensible:argent"], ["README.md"], self.CAT, 1))
+
+    def test_chemin_sensible(self):
+        self.assertTrue(self.m.decider_sensible([], ["src/commandes/a.ts"], self.CAT, 1))
+        self.assertTrue(self.m.decider_sensible([], ["docs/Facturation.md"], self.CAT, 1))
+
+    def test_ni_label_ni_chemin(self):
+        self.assertFalse(self.m.decider_sensible(["autre"], ["README.md"], self.CAT, 1))
+
+    def test_pr_surchargee(self):
+        self.assertTrue(self.m.decider_sensible([], [], self.CAT, 3000))
+
+    def test_lecture_en_echec_donne_sensible(self):
+        self.m.gh = lambda args, entree=None: (1, "", "erreur")
+        self.assertTrue(self.m.pr_sensible("will383842/usine-axion-ia-public", 5))
+
+    def test_depot_inconnu_donne_sensible(self):
+        self.m.gh = lambda args, entree=None: (0, "", "")
+        self.assertTrue(self.m.pr_sensible("will383842/inconnu", 5))
+
+    def test_pr_sensible_lecture_ok(self):
+        def gh(args, entree=None):
+            if args[1].endswith("/labels"):
+                return 0, "", ""
+            if args[1].endswith("/pulls/5"):
+                return 0, "1", ""
+            return 0, "README.md", ""
+        self.m.gh = gh
+        self.assertFalse(self.m.pr_sensible("will383842/usine-axion-ia-public", 5))
+
+    def test_main_sonnet_refuse_si_sensible_sans_put(self):
+        sha = "d" * 40
+        depot = "will383842/axion-ia"
+        import tempfile, os
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "v.md")
+            with open(f, "w", encoding="utf-8", newline="") as fh:
+                fh.write("".join(l + chr(10) for l in [f"VERDICT : BON", f"MODELE : sonnet", f"TYPE : opus", f"DEPOT : {depot}", f"PR : 12", f"SHA : {sha}"]))
+            appels = []
+            def gh(args, entree=None):
+                appels.append(list(args))
+                if args[:2] == ["api", f"repos/{depot}/pulls/12"]:
+                    return 0, sha, ""
+                return 1, "", "erreur"
+            self.m.gh = gh
+            self.assertEqual(self.m.main([depot, "12", f, "--sans-lancement"]), 8)
+        self.assertFalse([a for a in appels if "PUT" in a])
+
+
 class AttesterAvecGhSimule(unittest.TestCase):
     """main() avec gh simulé : aucun réseau."""
     SHA = "c" * 40
