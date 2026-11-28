@@ -107,26 +107,50 @@ def charger_config() -> dict:
     return json.loads(sortie)
 
 
-def pr_sensible(depot: str, pr: int) -> bool:
-    """True si la PR est sensible OU si la lecture échoue (refus par prudence)."""
+def _objets_json(texte: str) -> list:
+    """Sortie de « gh api --paginate » : objets JSON concaténés, un par page."""
+    dec, i, objs = json.JSONDecoder(), 0, []
+    texte = texte.strip()
+    while i < len(texte):
+        obj, i = dec.raw_decode(texte, i)
+        objs.append(obj)
+        while i < len(texte) and texte[i].isspace():
+            i += 1
+    return objs
+
+
+def pr_sensible(depot: str, pr: int, sha: str) -> bool:
+    """True si la PR est sensible OU si la lecture échoue (refus par prudence).
+
+    Même règle que relecture.yml : fichiers = écart entre la BRANCHE PAR DÉFAUT du dépôt
+    et le SHA de tête (jamais la base choisie par la PR), puis seconde lecture de la tête.
+    """
     try:
         categories = charger_config()["depots"][depot]["categories"]
-        rc, s, _ = gh(["api", f"repos/{depot}/issues/{pr}/labels", "--jq", ".[].name"])
+        rc, defaut, _ = gh(["api", f"repos/{depot}", "--jq", ".default_branch"])
+        defaut = defaut.strip()
+        if rc != 0 or not re.fullmatch(r"[A-Za-z0-9._/-]+", defaut):
+            return True
+        rc, s, _ = gh(["api", "--paginate", f"repos/{depot}/compare/{defaut}...{sha}?per_page=100"])
+        if rc != 0:
+            return True
+        fichiers, total = [], 0
+        for page in _objets_json(s):
+            for f in page.get("files") or []:
+                total += 1
+                fichiers.append(f["filename"])
+                if f.get("previous_filename"):
+                    fichiers.append(f["previous_filename"])
+        rc, s, _ = gh(["api", "--paginate", f"repos/{depot}/issues/{pr}/labels", "--jq", ".[].name"])
         if rc != 0:
             return True
         labels = [l for l in s.splitlines() if l]
-        rc, s, _ = gh(["api", f"repos/{depot}/pulls/{pr}", "--jq", ".changed_files"])
-        if rc != 0:
+        sensible = decider_sensible(labels, fichiers, categories, total)
+        # Seconde lecture : la tête ne doit pas avoir bougé pendant le calcul.
+        rc, s, _ = gh(["api", f"repos/{depot}/pulls/{pr}", "--jq", ".head.sha"])
+        if rc != 0 or s.strip() != sha:
             return True
-        changed = int(s.strip())
-        fichiers = []
-        if changed < SEUIL_SURCHARGE:
-            rc, s, _ = gh(["api", "--paginate", f"repos/{depot}/pulls/{pr}/files",
-                           "--jq", ".[] | .filename, (.previous_filename // empty)"])
-            if rc != 0:
-                return True
-            fichiers = [l for l in s.splitlines() if l]
-        return decider_sensible(labels, fichiers, categories, changed)
+        return sensible
     except Exception:
         return True
 
@@ -181,7 +205,7 @@ def main(argv=None) -> int:
         return 4
 
     if a.type_ == "opus" and "MODELE : sonnet" in texte.splitlines():
-        if pr_sensible(a.depot, a.pr):
+        if pr_sensible(a.depot, a.pr, sha):
             print("ERREUR : PR sensible : relecture Opus exigée", file=sys.stderr)
             return 8
 
