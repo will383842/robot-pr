@@ -155,6 +155,7 @@ jobs:
           echo "sensible=$sensible" >> "$GITHUB_OUTPUT"
 
       - name: Vérifier l'attestation au journal privé
+        id: attestation
         env:
           GH_TOKEN: ${{ steps.jeton.outputs.token }}
           NOM: ${{ steps.entrees.outputs.nom }}
@@ -163,6 +164,7 @@ jobs:
           SHA: ${{ inputs.sha }}
           TYPE: ${{ inputs.type }}
           EMPREINTE: ${{ inputs.empreinte }}
+          SENSIBLE: ${{ steps.pr.outputs.sensible }}
         run: |
           set -euo pipefail
           f="$RUNNER_TEMP/verdict.md"
@@ -173,11 +175,20 @@ jobs:
           h=$(sha256sum "$f" | cut -d' ' -f1)
           [ "$h" = "$EMPREINTE" ] || { echo "::error::empreinte différente"; exit 1; }
           # Exactement UNE ligne par clé, identique à l'attendue, sans espace en trop.
+          # Modèle : type opus = « opus » ou « sonnet » (Sonnet par défaut, décision du 28/11) ;
+          # « sonnet » est refusé si la PR est sensible ; type audit = « opus » seulement.
           tr -d '\r' < "$f" > "$f.lf"
+          modele=opus
+          if [ "$TYPE" = "opus" ] && grep -Fxq -- "MODELE : sonnet" "$f.lf"; then
+            if [ "$SENSIBLE" != "non" ]; then
+              echo "::error::PR sensible : relecture Opus exigée"; exit 1
+            fi
+            modele=sonnet
+          fi
           for cle in VERDICT MODELE TYPE DEPOT PR SHA; do
             case "$cle" in
               VERDICT) l="VERDICT : BON" ;;
-              MODELE) l="MODELE : opus" ;;
+              MODELE) l="MODELE : $modele" ;;
               TYPE) l="TYPE : $TYPE" ;;
               DEPOT) l="DEPOT : $DEPOT" ;;
               PR) l="PR : $PR" ;;
@@ -187,6 +198,7 @@ jobs:
             ok=$(grep -Fxc -- "$l" "$f.lf" || true)
             [ "$n" = 1 ] && [ "$ok" = 1 ] || { echo "::error::ligne $cle absente, en double ou différente dans le verdict"; exit 1; }
           done
+          echo "modele=$modele" >> "$GITHUB_OUTPUT"
 
       - name: Poser les checks de relecture
         env:
@@ -196,6 +208,7 @@ jobs:
           TYPE: ${{ inputs.type }}
           EMPREINTE: ${{ inputs.empreinte }}
           SENSIBLE: ${{ steps.pr.outputs.sensible }}
+          MODELE: ${{ steps.attestation.outputs.modele }}
           APP_SLUG: ${{ vars.RELECTURE_APP_SLUG }}
           DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -203,14 +216,14 @@ jobs:
           [ -n "$APP_SLUG" ] || { echo "::error::RELECTURE_APP_SLUG absente"; exit 1; }
           date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           poser() { # nom conclusion titre
-            jq -n --arg n "$1" --arg s "$SHA" --arg c "$2" --arg t "$3" --arg e "$EMPREINTE" --arg d "$date" --arg u "$DETAILS_URL" \
+            jq -n --arg n "$1" --arg s "$SHA" --arg c "$2" --arg t "$3" --arg e "$EMPREINTE" --arg m "$MODELE" --arg d "$date" --arg u "$DETAILS_URL" \
               '{name:$n, head_sha:$s, details_url:$u, status:"completed", conclusion:$c, completed_at:$d,
-                output:{title:$t, summary:("Empreinte : " + $e + "\nDate : " + $d)}}' > "$RUNNER_TEMP/check.json"
+                output:{title:$t, summary:("Modèle : " + $m + "\nEmpreinte : " + $e + "\nDate : " + $d)}}' > "$RUNNER_TEMP/check.json"
             [ -s "$RUNNER_TEMP/check.json" ] || { echo "::error::charge vide"; exit 1; }
             gh api -X POST "repos/$DEPOT/check-runs" --input "$RUNNER_TEMP/check.json" > /dev/null
           }
           if [ "$TYPE" = "opus" ]; then
-            poser relecture-opus success "Relecture attestée"
+            poser relecture-opus success "Relecture attestée ($MODELE)"
             if [ "$SENSIBLE" = "non" ]; then
               poser relecture-audit neutral "Audit non concerné"
             else
@@ -222,6 +235,6 @@ jobs:
               fi
             fi
           else
-            poser relecture-audit success "Audit attesté"
+            poser relecture-audit success "Audit attesté ($MODELE)"
           fi
-          echo "Check posé, type $TYPE, sensible=$SENSIBLE" >> "$GITHUB_STEP_SUMMARY"
+          echo "Check posé, type $TYPE, modèle $MODELE, sensible=$SENSIBLE" >> "$GITHUB_STEP_SUMMARY"
