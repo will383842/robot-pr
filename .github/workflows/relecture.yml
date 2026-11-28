@@ -141,15 +141,16 @@ jobs:
           fi
           # Sensibilité : écart entre la branche par défaut du dépôt et le SHA attesté.
           # Le check vaut pour le SHA, pas pour la base choisie par la PR (pas de pulls/N/files).
+          # Le compare ne renvoie jamais plus de 300 fichiers, sur une seule page : 300 ou plus = sensible.
           defaut=$(gh api "repos/$DEPOT" --jq .default_branch || true)
           cats=""
           if ! [[ "$defaut" =~ ^[A-Za-z0-9._/-]+$ ]]; then
             cats="inconnue"
-          elif ! gh api --paginate "repos/$DEPOT/compare/$defaut...$SHA?per_page=100" > "$d/compare.json"; then
+          elif ! gh api "repos/$DEPOT/compare/$defaut...$SHA?per_page=1" > "$d/compare.json"; then
             cats="compare-en-echec"
           else
             n=$(jq -s '[.[].files | length] | add' "$d/compare.json" || true)
-            if ! [[ "$n" =~ ^[0-9]+$ ]] || [ "$n" -ge 3000 ]; then
+            if ! [[ "$n" =~ ^[0-9]+$ ]] || [ "$n" -ge 300 ]; then
               cats="surchargee"
             else
               jq -r '.files[]? | .filename, (.previous_filename // empty)' "$d/compare.json" > "$d/fichiers.txt"
